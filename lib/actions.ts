@@ -6,7 +6,10 @@ import { db, must, getAgency, type Client, type Invoice } from "./db";
 import { SESSION_COOKIE, expectedSessionToken, safeEqual } from "./auth";
 import { toPaise } from "./money";
 import { sendEmail, templates } from "./email";
-import { proposalUrl, attachPaymentLink, recordOfflinePayment, ensureVirtualAccount } from "./billing";
+import {
+  proposalUrl, attachPaymentLink, recordOfflinePayment, ensureVirtualAccount,
+  requestPaymentMethod, scheduleAutocharge, createStandaloneInvoice, getClient,
+} from "./billing";
 import { readStatement, suggestMatches, type Suggestion } from "./reconcile";
 import { todayIST } from "./money";
 
@@ -53,6 +56,7 @@ export async function createProposal(f: FormData) {
 
   const proposal = must(await db().from("proposals").insert({
     client_id: str(f, "client_id"), title: str(f, "title"), scope: opt(f, "scope"), terms: opt(f, "terms"),
+    collect_payment_method: f.get("collect_payment_method") === "on",
   }).select("id").single(), "create proposal") as { id: string };
 
   const rows = items.map((it, i) => {
@@ -175,4 +179,51 @@ export async function applyUnmatchedCredit(f: FormData) {
   });
   if (ok) await db().from("unmatched_credits").update({ applied_invoice_id: invoiceId }).eq("id", credit.id);
   revalidatePath("/reconcile");
+}
+
+// ---------- Payment method on file & standalone invoices ----------
+
+/** Email the client a link to save a bank mandate or card for automatic payments. */
+export async function requestPaymentMethodAction(f: FormData) {
+  await requireAdmin();
+  const client = await getClient(str(f, "client_id"));
+  const max = toPaise(str(f, "max_amount") || "500000");
+  if (!(max >= 100)) throw new Error("Enter a valid per-payment limit");
+  await requestPaymentMethod(client, max);
+  revalidatePath("/clients");
+  revalidatePath(`/clients/${client.id}`);
+  redirect(`/clients/${client.id}?msg=` + encodeURIComponent("Payment method request emailed to the client."));
+}
+
+/** Schedule an open invoice to be charged to the saved method (after the 24h+ notice). */
+export async function scheduleAutochargeAction(f: FormData) {
+  await requireAdmin();
+  const err = await scheduleAutocharge(str(f, "id"));
+  revalidatePath("/invoices");
+  redirect("/invoices?" + (err ? "error=" + encodeURIComponent(err) : "msg=" + encodeURIComponent("Charge scheduled and the client notified.")));
+}
+
+type LineInput = { description: string; amount: string; sac_code?: string };
+
+export async function createStandaloneInvoiceAction(f: FormData) {
+  await requireAdmin();
+  const lines = (JSON.parse(str(f, "lines") || "[]") as LineInput[])
+    .filter((l) => l.description || l.amount)
+    .map((l, i) => {
+      const amount = toPaise(l.amount);
+      if (!l.description || !(amount > 0)) throw new Error(`Line ${i + 1}: description and amount are required`);
+      return { description: l.description, amount_paise: amount, sac_code: l.sac_code || null };
+    });
+  if (!lines.length) throw new Error("Add at least one line");
+  const agency = await getAgency();
+  const collect = (["request", "autocharge", "none"].includes(str(f, "collect")) ? str(f, "collect") : "request") as "request" | "autocharge" | "none";
+  const { warning } = await createStandaloneInvoice({
+    clientId: str(f, "client_id"),
+    lines: lines.map((l) => ({ ...l, sac_code: l.sac_code ?? agency.default_sac })),
+    dueDays: Math.max(0, Number(str(f, "due_days") || agency.payment_terms_days)),
+    notes: opt(f, "notes"),
+    collect,
+  });
+  revalidatePath("/invoices");
+  redirect("/invoices?" + (warning ? "error=" + encodeURIComponent(warning) : "msg=" + encodeURIComponent("Invoice created and emailed.")));
 }

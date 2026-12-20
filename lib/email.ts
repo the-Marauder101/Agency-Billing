@@ -74,6 +74,44 @@ export const templates = {
         ${button(url, "Set up autopay")}`),
     };
   },
+  proposalReminder(agency: string, clientName: string, title: string, url: string, daysSinceSent: number) {
+    return {
+      subject: `Reminder: proposal – ${title}`,
+      html: layout(agency, `<p>Hi ${esc(clientName)},</p>
+        <p>Just following up on our proposal for <b>${esc(title)}</b>, sent ${daysSinceSent} days ago.
+        You can review it and accept online in a minute. Happy to answer any questions.</p>
+        ${button(url, "Review & accept proposal")}`),
+    };
+  },
+  paymentMethodRequest(agency: string, clientName: string, url: string, maxPaise: number) {
+    return {
+      subject: `Set up automatic payments with ${agency}`,
+      html: layout(agency, `<p>Hi ${esc(clientName)},</p>
+        <p>To make future invoices hassle-free, please authorise automatic payments once, using a
+        bank mandate (netbanking or debit card) or a card. You approve a limit of up to <b>${inr(maxPaise)}</b> per payment.</p>
+        <p>We'll always email you the invoice and the amount at least 24 hours before any payment is collected.</p>
+        ${button(url, "Set up automatic payments")}`),
+    };
+  },
+  preDebitNotice(agency: string, clientName: string, number: string, totalPaise: number, chargeOn: string, method: string, viewUrl: string, payUrl: string | null) {
+    return {
+      subject: `Upcoming payment: ${inr(totalPaise)} for invoice ${number} on ${fmtDate(chargeOn)}`,
+      html: layout(agency, `<p>Hi ${esc(clientName)},</p>
+        <p>As per your automatic payment authorisation, <b>${inr(totalPaise)}</b> for invoice <b>${esc(number)}</b>
+        will be collected from your ${esc(method)} on or after <b>${fmtDate(chargeOn)}</b>.</p>
+        <p><a href="${viewUrl}">View invoice</a></p>
+        ${payUrl ? `<p style="font-size:14px;color:#6b7280">Prefer to pay another way before then? <a href="${payUrl}">Pay now</a> and we won't collect it automatically.</p>` : ""}`),
+    };
+  },
+  autochargeFailed(agency: string, clientName: string, number: string, totalPaise: number, payUrl: string | null, viewUrl: string) {
+    return {
+      subject: `Payment didn't go through – invoice ${number}`,
+      html: layout(agency, `<p>Hi ${esc(clientName)},</p>
+        <p>We tried to collect <b>${inr(totalPaise)}</b> for invoice <b>${esc(number)}</b> using your saved payment method, but it didn't go through.</p>
+        ${payUrl ? button(payUrl, "Pay now (UPI / card / netbanking)") : ""}
+        <p><a href="${viewUrl}">View invoice</a></p>`),
+    };
+  },
   internalAlert(agency: string, text: string) {
     return { subject: `[Billing] ${text}`, html: layout(agency, `<p>${esc(text)}</p>`) };
   },

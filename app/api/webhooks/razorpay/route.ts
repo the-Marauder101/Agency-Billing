@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { verifyWebhookSignature } from "@/lib/razorpay";
-import { markPaymentLinkPaid, recordSubscriptionCharge, recordVirtualAccountCredit, alertAgency } from "@/lib/billing";
+import { markPaymentLinkPaid, recordSubscriptionCharge, recordVirtualAccountCredit, alertAgency, handlePaymentEvent, handleTokenEvent } from "@/lib/billing";
 
 export const maxDuration = 60;
 
@@ -10,6 +10,8 @@ export const maxDuration = 60;
  *   payment_link.paid, subscription.activated, subscription.charged,
  *   subscription.pending, subscription.halted, subscription.cancelled, subscription.completed
  * and, once Smart Collect is enabled: virtual_account.credited
+ * and, for saved payment methods: payment.authorized, payment.captured, payment.failed,
+ *   token.confirmed, token.rejected, token.cancelled, token.paused
  */
 export async function POST(req: Request) {
   const raw = await req.text();
@@ -56,6 +58,17 @@ export async function POST(req: Request) {
         });
         break;
       }
+      case "payment.authorized":
+      case "payment.captured":
+      case "payment.failed":
+        await handlePaymentEvent(event, p.payment.entity);
+        break;
+      case "token.confirmed":
+      case "token.rejected":
+      case "token.cancelled":
+      case "token.paused":
+        await handleTokenEvent(event, p.token.entity.id);
+        break;
       case "subscription.activated":
       case "subscription.completed":
         await setSubStatus(p.subscription.entity.id, p.subscription.entity.status);

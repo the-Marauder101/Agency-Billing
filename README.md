@@ -14,6 +14,10 @@ Proposal → client accepts online → billing runs on its own.
 | Unpaid invoices | Reminders 2 days before due, then 1, 7 and 14 days late; status → overdue; you're alerted after the last one |
 | Failed / cancelled autopay | You get an email alert |
 | Client pays by UPI QR / bank transfer | Every invoice shows a UPI QR and bank details. Upload your bank statement CSV on **Reconcile** to match and mark them paid, or use **Mark paid** with the UTR |
+| Payment method on file | Client saves a bank e-mandate or card once (on proposal acceptance, or when you click **Request payment method**); shows on the client row |
+| Standalone invoice | **Invoices → New invoice**: send a payment request (pay link) or charge the saved method |
+| Charge saved method | Client gets a pre-debit email at once; the daily job charges it 2 days later (RBI: ≥24h notice); failure → client gets a pay link, you get an alert |
+| Proposal not accepted | Reminders 3, 7 and 14 days after sending; you're alerted after the last |
 | Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
 
 Stack: Next.js 15 (App Router) on Vercel · Supabase Postgres · Razorpay · Resend (email).
@@ -34,12 +38,15 @@ Stack: Next.js 15 (App Router) on Vercel · Supabase Postgres · Razorpay · Res
 4. Webhooks (after you deploy, step 4): URL `https://YOUR-APP.vercel.app/api/webhooks/razorpay`, set a secret, and tick:
    `payment_link.paid`, `subscription.activated`, `subscription.charged`, `subscription.pending`,
    `subscription.halted`, `subscription.cancelled`, `subscription.completed`
-   (+ `virtual_account.credited` if you use Smart Collect).
+   (+ `virtual_account.credited` if you use Smart Collect)
+   (+ `payment.authorized`, `payment.captured`, `payment.failed`, `token.confirmed`, `token.rejected`,
+   `token.cancelled`, `token.paused` for saved payment methods).
+5. For saved payment methods, ask Razorpay support to enable **Recurring Payments** (e-mandate and cards) and **registration links**.
 
 ### Bank transfer & UPI without payment links
 - **Free, works today:** Settings → add your business **UPI ID** (and bank details). Every unpaid invoice then shows a UPI QR with the amount and invoice number pre-filled. This money goes straight to your bank, not through Razorpay, so record it: **Reconcile** → upload the bank statement CSV → tick the suggested matches. Or **Invoices → Mark paid** with method + UTR.
 - **Razorpay Smart Collect (auto-matching):** ask Razorpay support to enable *Smart Collect 2.0* (customer identifiers with bank account + VPA). Then set `RAZORPAY_SMART_COLLECT=on`, tick the `virtual_account.credited` webhook event, and on **Clients** press **Create** (new clients get one automatically when they accept a proposal). Payments into a client's account mark their oldest open invoice of exactly that amount paid; anything else (part-payment, TDS, several invoices at once) waits on **Reconcile** for you to apply. Razorpay charges a per-transaction fee for these; check your pricing.
-- Existing database? Run `supabase/migrations/002_bank_upi.sql` once in the SQL Editor.
+- Existing database? Run the files in `supabase/migrations/` in order, once, in the SQL Editor.
 
 ## 3. Resend (email)
 Sign up at resend.com, add and verify your domain (DNS records), create an API key.

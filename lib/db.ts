@@ -47,6 +47,15 @@ export type Invoice = {
   razorpay_payment_id: string | null; payment_method: string | null;
   payment_reference: string | null; paid_at: string | null; reminders_sent: number;
   last_reminder_at: string | null; created_at: string;
+  autocharge_on: string | null; autocharge_status: "scheduled" | "processing" | "failed" | null;
+  razorpay_order_id: string | null; notes: string | null;
+};
+export type Mandate = {
+  id: string; client_id: string; token: string; method: "emandate" | "card" | null;
+  status: "requested" | "link_sent" | "pending" | "active" | "rejected" | "cancelled" | "paused" | "expired";
+  max_amount_paise: number; razorpay_customer_id: string | null; razorpay_auth_link_id: string | null;
+  auth_url: string | null; razorpay_token_id: string | null; card_last4: string | null; bank_name: string | null;
+  activated_at: string | null; created_at: string;
 };
 
 export async function getAgency(): Promise<Agency> {

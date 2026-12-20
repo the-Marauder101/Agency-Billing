@@ -22,8 +22,8 @@ button.secondary, .btn.secondary { background:#fff; color:var(--ink); border:1px
 .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .pill { font-size:12px; padding:2px 8px; border-radius:999px; background:#f3f4f6; }
 .pill.paid, .pill.accepted, .pill.active { background:#d1fae5; color:var(--ok); }
-.pill.overdue, .pill.halted, .pill.declined, .pill.cancelled { background:#fee2e2; color:var(--bad); }
-.pill.issued, .pill.sent, .pill.pending, .pill.created, .pill.authenticated { background:#fef3c7; color:var(--warn); }
+.pill.overdue, .pill.halted, .pill.declined, .pill.cancelled, .pill.rejected, .pill.paused, .pill.expired, .pill.failed { background:#fee2e2; color:var(--bad); }
+.pill.issued, .pill.sent, .pill.pending, .pill.created, .pill.authenticated, .pill.requested, .pill.link_sent, .pill.scheduled, .pill.processing { background:#fef3c7; color:var(--warn); }
 .muted { color: var(--muted); }
 .error { background:#fee2e2; color:var(--bad); padding:10px 14px; border-radius:8px; }
 .success { background:#d1fae5; color:var(--ok); padding:10px 14px; border-radius:8px; }

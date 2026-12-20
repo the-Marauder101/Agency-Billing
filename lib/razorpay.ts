@@ -123,3 +123,64 @@ export function createVirtualAccount(opts: { customerId: string; description: st
     notes: opts.notes ?? {},
   });
 }
+
+// ---------- Recurring payments: payment method on file (bank e-mandate or card) ----------
+// RBI rules: the client authorises a mandate once (with a per-debit ceiling); every later
+// charge needs a notice to the client at least 24 hours before it (we email it), and
+// card debits above ₹15,000 may ask the cardholder to approve that charge.
+
+/**
+ * Hosted Razorpay "registration link": the client authorises a bank e-mandate
+ * (netbanking / debit card) or a card for future charges up to maxAmountPaise each.
+ */
+export function createRegistrationLink(opts: {
+  method: "emandate" | "card"; customer: Customer; maxAmountPaise: number;
+  description: string; receipt: string; notes?: Record<string, string>; expireByUnix?: number;
+}) {
+  return rzp<{ id: string; short_url: string; customer_id: string; status: string }>(
+    "POST", "/subscription_registration/auth_links", {
+      customer: { name: opts.customer.name.slice(0, 50), email: opts.customer.email, ...(opts.customer.contact ? { contact: opts.customer.contact } : {}) },
+      type: "link",
+      // E-mandate registration is free for the client; card registration is a ₹1 authorisation.
+      amount: opts.method === "card" ? 100 : 0,
+      currency: "INR",
+      description: opts.description.slice(0, 2048),
+      subscription_registration: {
+        method: opts.method,
+        max_amount: opts.maxAmountPaise,
+        ...(opts.method === "card" ? { frequency: "as_presented" } : {}),
+      },
+      receipt: opts.receipt.slice(0, 40),
+      email_notify: true,
+      sms_notify: !!opts.customer.contact,
+      ...(opts.expireByUnix ? { expire_by: opts.expireByUnix } : {}),
+      notes: opts.notes ?? {},
+    });
+}
+
+/** Order for one charge against a saved mandate. */
+export function createOrder(opts: { amountPaise: number; receipt: string; notes?: Record<string, string> }) {
+  return rzp<{ id: string }>("POST", "/orders", {
+    amount: opts.amountPaise, currency: "INR", payment_capture: true,
+    receipt: opts.receipt.slice(0, 40), notes: opts.notes ?? {},
+  });
+}
+
+/** Debit a saved mandate. The result arrives later as payment.captured / payment.failed. */
+export function createRecurringPayment(opts: {
+  orderId: string; customerId: string; tokenId: string; amountPaise: number;
+  email: string; contact?: string | null; description: string; notes?: Record<string, string>;
+}) {
+  return rzp<{ razorpay_payment_id?: string }>("POST", "/payments/create/recurring", {
+    email: opts.email,
+    ...(opts.contact ? { contact: opts.contact } : {}),
+    amount: opts.amountPaise,
+    currency: "INR",
+    order_id: opts.orderId,
+    customer_id: opts.customerId,
+    token: opts.tokenId,
+    recurring: "1",
+    description: opts.description.slice(0, 255),
+    notes: opts.notes ?? {},
+  });
+}

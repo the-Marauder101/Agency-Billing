@@ -1,9 +1,10 @@
 import "server-only";
-import { db, must, getAgency, type Client, type ProposalItem, type Invoice, type Agency } from "./db";
+import { db, must, getAgency, type Client, type ProposalItem, type Invoice, type Agency, type Mandate } from "./db";
 import { computeGst } from "./gst";
 import {
   createPaymentLink, createPlan, createSubscription, cancelPaymentLink,
   createCustomer, createVirtualAccount, smartCollectEnabled, type VirtualAccount,
+  createRegistrationLink, createOrder, createRecurringPayment,
 } from "./razorpay";
 import { sendEmail, templates } from "./email";
 import { todayIST, addDays, daysBetween } from "./money";
@@ -11,10 +12,11 @@ import { todayIST, addDays, daysBetween } from "./money";
 const APP_URL = () => (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
 export const invoiceUrl = (token: string) => `${APP_URL()}/i/${token}`;
 export const proposalUrl = (token: string) => `${APP_URL()}/p/${token}`;
+export const mandateUrl = (token: string) => `${APP_URL()}/pm/${token}`;
 
 const displayName = (c: Client) => c.company || c.name;
 
-async function getClient(id: string): Promise<Client> {
+export async function getClient(id: string): Promise<Client> {
   return must(await db().from("clients").select("*").eq("id", id).single(), "client");
 }
 
@@ -35,10 +37,11 @@ export async function alertAgency(text: string) {
 type Line = { description: string; sac_code: string | null; amount_paise: number };
 
 /** Creates a numbered GST invoice. Optionally marks it paid (subscription charges). */
-async function createInvoice(opts: {
+export async function createInvoice(opts: {
   agency: Agency; client: Client; lines: Line[];
   proposalItemId?: string; subscriptionId?: string; periodLabel?: string;
   paid?: { paymentId: string; paidAt: string };
+  dueDays?: number; notes?: string | null;
 }): Promise<Invoice> {
   const { agency, client, lines } = opts;
   const subtotal = lines.reduce((s, l) => s + l.amount_paise, 0);
@@ -57,7 +60,8 @@ async function createInvoice(opts: {
       subscription_id: opts.subscriptionId ?? null,
       period_label: opts.periodLabel ?? null,
       issue_date: today,
-      due_date: opts.paid ? today : addDays(today, agency.payment_terms_days),
+      due_date: opts.paid ? today : addDays(today, opts.dueDays ?? agency.payment_terms_days),
+      notes: opts.notes ?? null,
       place_of_supply: client.state_code,
       subtotal_paise: subtotal,
       cgst_paise: tax.cgst, sgst_paise: tax.sgst, igst_paise: tax.igst,
@@ -92,7 +96,7 @@ export async function attachPaymentLink(invoice: Invoice, client: Client): Promi
   ) as Invoice;
 }
 
-async function emailInvoice(agency: Agency, client: Client, inv: Invoice) {
+export async function emailInvoice(agency: Agency, client: Client, inv: Invoice) {
   const t = templates.invoice(agency.legal_name, client.name, inv.number, inv.total_paise, inv.due_date, invoiceUrl(inv.token), inv.payment_link_url);
   await sendEmail(client.email, t.subject, t.html);
 }
@@ -160,7 +164,7 @@ export async function acceptProposal(token: string, signer: { name: string; ip: 
   if (upd.error) throw new Error(upd.error.message);
   if (!upd.data) return { ok: false as const, reason: "This proposal was already accepted or is no longer available." };
 
-  const proposal = upd.data as { id: string; title: string; client_id: string; proposal_items: ProposalItem[] };
+  const proposal = upd.data as { id: string; title: string; client_id: string; collect_payment_method: boolean; proposal_items: ProposalItem[] };
   let client = await getClient(proposal.client_id);
   const problems: string[] = [];
   try {
@@ -176,6 +180,13 @@ export async function acceptProposal(token: string, signer: { name: string; ip: 
       // dated milestones are billed by the daily cron
     } catch (e) {
       problems.push(`${item.description}: ${(e as Error).message}`);
+    }
+  }
+  if (proposal.collect_payment_method) {
+    try {
+      await requestPaymentMethod(client);
+    } catch (e) {
+      problems.push(`payment method request: ${(e as Error).message}`);
     }
   }
   await alertAgency(
@@ -259,8 +270,12 @@ export async function runDailyBilling() {
   for (let inv of (open.data ?? []) as Invoice[]) {
     try {
       const client = await getClient(inv.client_id);
-      if (!inv.payment_link_url) inv = await attachPaymentLink(inv, client);
+      if (!inv.payment_link_url && process.env.RAZORPAY_KEY_ID) {
+        // A failed link shouldn't stop reminders; the next run retries it.
+        try { inv = await attachPaymentLink(inv, client); } catch (e) { log.push(`pay link failed for ${inv.number}: ${(e as Error).message}`); }
+      }
       if (!inv.due_date) continue;
+      if (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing") continue;
 
       const late = daysBetween(inv.due_date, today);
       if (late > 0 && inv.status === "issued") {
@@ -279,6 +294,43 @@ export async function runDailyBilling() {
       }
     } catch (e) {
       await alertAgency(`Daily billing failed for ${inv.number}: ${(e as Error).message}`);
+    }
+  }
+
+  // 3. Charge saved payment methods whose 24-hour notice has passed.
+  log.push(...await runAutocharges(today));
+
+  // 4. Nudge clients who haven't accepted a sent proposal.
+  log.push(...await remindProposals(agency));
+  return log;
+}
+
+/** Days after sending when an unaccepted proposal gets a reminder. */
+const PROPOSAL_REMINDER_DAYS = [3, 7, 14];
+
+async function remindProposals(agency: Agency): Promise<string[]> {
+  const log: string[] = [];
+  const res = await db().from("proposals").select("*, clients(*)").eq("status", "sent").not("sent_at", "is", null);
+  if (res.error) throw new Error(res.error.message);
+  const today = todayIST();
+  for (const p of res.data ?? []) {
+    try {
+      const next = PROPOSAL_REMINDER_DAYS[p.reminders_sent ?? 0];
+      if (next === undefined) continue;
+      const sentDay = new Date(p.sent_at).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      const age = daysBetween(sentDay, today);
+      const sentToday = p.last_reminder_at && String(p.last_reminder_at).slice(0, 10) === today;
+      if (age < next || sentToday) continue;
+      const c = p.clients as Client;
+      const t = templates.proposalReminder(agency.legal_name, c.name, p.title, proposalUrl(p.token), age);
+      await sendEmail(c.email, t.subject, t.html);
+      await db().from("proposals").update({ reminders_sent: (p.reminders_sent ?? 0) + 1, last_reminder_at: new Date().toISOString() }).eq("id", p.id);
+      log.push(`proposal reminder: ${p.title} (${age}d)`);
+      if ((p.reminders_sent ?? 0) + 1 === PROPOSAL_REMINDER_DAYS.length) {
+        await alertAgency(`"${p.title}" for ${displayName(c)} is still not accepted after ${age} days and all reminders. Worth a call.`);
+      }
+    } catch (e) {
+      await alertAgency(`Proposal reminder failed for "${p.title}": ${(e as Error).message}`);
     }
   }
   return log;
@@ -378,4 +430,214 @@ export async function recordVirtualAccountCredit(e: {
     `${client ? displayName(client) : e.payer || "an unknown payer"}, but no open invoice has exactly that amount. ` +
     `Apply it on the Reconcile page.`,
   );
+}
+
+// ---------- Payment method on file (bank e-mandate / card) ----------
+
+const DEFAULT_MANDATE_MAX_PAISE = 5_00_000_00; // ₹5,00,000 per debit
+const AUTOCHARGE_NOTICE_DAYS = 2;              // RBI needs ≥24h notice; the daily job runs once a day
+
+export async function latestMandate(clientId: string): Promise<Mandate | null> {
+  const r = await db().from("payment_mandates").select("*").eq("client_id", clientId)
+    .order("created_at", { ascending: false }).limit(1);
+  if (r.error) throw new Error(r.error.message);
+  return (r.data?.[0] as Mandate) ?? null;
+}
+
+export async function activeMandate(clientId: string): Promise<Mandate | null> {
+  const r = await db().from("payment_mandates").select("*").eq("client_id", clientId).eq("status", "active")
+    .order("activated_at", { ascending: false }).limit(1);
+  if (r.error) throw new Error(r.error.message);
+  return (r.data?.[0] as Mandate) ?? null;
+}
+
+export const mandateLabel = (m: Mandate | null) =>
+  !m ? "none"
+  : m.method === "card" ? `card${m.card_last4 ? ` ••${m.card_last4}` : ""}`
+  : m.method === "emandate" ? `bank mandate${m.bank_name ? ` (${m.bank_name})` : ""}`
+  : "not chosen yet";
+
+/**
+ * Emails the client a link to save a payment method. Reuses an open request,
+ * and does nothing if one is already active or waiting for the bank.
+ */
+export async function requestPaymentMethod(client: Client, maxAmountPaise = DEFAULT_MANDATE_MAX_PAISE): Promise<Mandate> {
+  const last = await latestMandate(client.id);
+  if (last && ["active", "pending"].includes(last.status)) return last;
+  const m = last && ["requested", "link_sent"].includes(last.status) && last.max_amount_paise === maxAmountPaise
+    ? last
+    : must(await db().from("payment_mandates").insert({ client_id: client.id, max_amount_paise: maxAmountPaise }).select("*").single(), "create mandate request") as Mandate;
+  const agency = await getAgency();
+  const t = templates.paymentMethodRequest(agency.legal_name, client.name, mandateUrl(m.token), m.max_amount_paise);
+  await sendEmail(client.email, t.subject, t.html);
+  return m;
+}
+
+/** Client picked a method on /pm/<token>: create (or reuse) the Razorpay registration link. */
+export async function startMandateRegistration(token: string, method: "emandate" | "card"): Promise<{ url?: string; error?: string }> {
+  const m = (await db().from("payment_mandates").select("*").eq("token", token).maybeSingle()).data as Mandate | null;
+  if (!m) return { error: "This link isn't valid any more." };
+  if (m.status === "active" || m.status === "pending") return { error: "Your payment method is already set up. Thank you!" };
+  if (m.method === method && m.auth_url && m.status === "link_sent") return { url: m.auth_url };
+
+  const client = await getClient(m.client_id);
+  // Card mandates are capped by Razorpay at ₹10,00,000 per debit.
+  const max = method === "card" ? Math.min(m.max_amount_paise, 10_00_000_00) : m.max_amount_paise;
+  const link = await createRegistrationLink({
+    method, maxAmountPaise: max,
+    customer: { name: displayName(client), email: client.email, contact: client.phone },
+    description: `Automatic payments to ${(await getAgency()).legal_name}`,
+    receipt: `mandate-${m.id.slice(0, 8)}-${method}`,
+    notes: { mandate_id: m.id, client_id: client.id },
+    expireByUnix: Math.floor(Date.now() / 1000) + 14 * 86400,
+  });
+  must(await db().from("payment_mandates").update({
+    method, max_amount_paise: max, razorpay_auth_link_id: link.id, auth_url: link.short_url,
+    razorpay_customer_id: link.customer_id, status: "link_sent",
+  }).eq("id", m.id).select("id"), "save registration link");
+  return { url: link.short_url };
+}
+
+type RzpPayment = {
+  id: string; amount: number; status: string; method: string; order_id: string | null; invoice_id: string | null;
+  token_id?: string | null; customer_id?: string | null; bank?: string | null; card?: { last4?: string } | null;
+  error_description?: string | null; created_at: number;
+};
+
+/** Webhook: a payment.authorized / captured / failed event. Routes to mandates or auto-charges. */
+export async function handlePaymentEvent(event: string, p: RzpPayment) {
+  // 1. The authorisation payment of a registration link.
+  if (p.invoice_id) {
+    const m = (await db().from("payment_mandates").select("*").eq("razorpay_auth_link_id", p.invoice_id).maybeSingle()).data as Mandate | null;
+    if (m) {
+      if (event === "payment.failed" || !p.token_id) return;
+      if (m.status === "active" || m.razorpay_token_id === p.token_id) return; // already recorded (authorized + captured both fire)
+      // Cards are usable right away; bank e-mandates wait for the bank (token.confirmed).
+      const status = m.method === "card" ? "active" : "pending";
+      await db().from("payment_mandates").update({
+        razorpay_token_id: p.token_id, razorpay_customer_id: p.customer_id ?? m.razorpay_customer_id,
+        card_last4: p.card?.last4 ?? m.card_last4, bank_name: p.bank ?? m.bank_name, status,
+        ...(status === "active" ? { activated_at: new Date().toISOString() } : {}),
+      }).eq("id", m.id);
+      const client = await getClient(m.client_id);
+      await alertAgency(status === "active"
+        ? `${displayName(client)} saved a card for automatic payments (up to ${m.max_amount_paise / 100} per charge).`
+        : `${displayName(client)} authorised a bank mandate. Waiting for their bank to confirm (usually 1–3 days).`);
+      return;
+    }
+  }
+  // 2. A charge we made against a saved method.
+  if (!p.order_id) return;
+  const inv = (await db().from("invoices").select("*").eq("razorpay_order_id", p.order_id).maybeSingle()).data as Invoice | null;
+  if (!inv) return;
+  if (event === "payment.captured") {
+    const mandate = await activeMandate(inv.client_id);
+    await recordOfflinePayment(inv.id, {
+      method: mandate?.method === "card" ? "card_on_file" : "emandate",
+      reference: "", paidAt: new Date(p.created_at * 1000).toISOString(), razorpayPaymentId: p.id,
+    });
+    await db().from("invoices").update({ autocharge_status: null }).eq("id", inv.id);
+  } else if (event === "payment.failed") {
+    await autochargeFailed(inv, p.error_description ?? "payment failed");
+  }
+}
+
+/** Webhook: token.confirmed / rejected / cancelled / paused. */
+export async function handleTokenEvent(event: string, tokenId: string) {
+  const status = ({ "token.confirmed": "active", "token.rejected": "rejected", "token.cancelled": "cancelled", "token.paused": "paused" } as const)[event as "token.confirmed"];
+  if (!status) return;
+  const upd = await db().from("payment_mandates")
+    .update({ status, ...(status === "active" ? { activated_at: new Date().toISOString() } : {}) })
+    .eq("razorpay_token_id", tokenId).select("*").maybeSingle();
+  if (upd.error) throw new Error(upd.error.message);
+  const m = upd.data as Mandate | null;
+  if (!m) return;
+  const client = await getClient(m.client_id);
+  await alertAgency(status === "active"
+    ? `${displayName(client)}'s bank mandate is now active. You can charge invoices to it.`
+    : `${displayName(client)}'s saved payment method is now "${status}". Automatic charges are off for them; request a new one.`);
+}
+
+/**
+ * Schedules an invoice to be charged to the client's saved method and emails the
+ * pre-debit notice. The daily job charges it once the notice period has passed.
+ */
+export async function scheduleAutocharge(invoiceId: string): Promise<string | null> {
+  const inv = must(await db().from("invoices").select("*").eq("id", invoiceId).single(), "invoice") as Invoice;
+  if (!["issued", "overdue"].includes(inv.status)) return "This invoice isn't open.";
+  if (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing") return "A charge is already scheduled.";
+  const m = await activeMandate(inv.client_id);
+  if (!m) return "This client has no active saved payment method.";
+  if (inv.total_paise > m.max_amount_paise) return `The invoice is above the client's approved limit of ${m.max_amount_paise / 100} per charge.`;
+
+  const chargeOn = addDays(todayIST(), AUTOCHARGE_NOTICE_DAYS);
+  await db().from("invoices").update({ autocharge_on: chargeOn, autocharge_status: "scheduled" }).eq("id", inv.id);
+  const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
+  const t = templates.preDebitNotice(agency.legal_name, client.name, inv.number, inv.total_paise, chargeOn, mandateLabel(m), invoiceUrl(inv.token), inv.payment_link_url);
+  await sendEmail(client.email, t.subject, t.html);
+  return null;
+}
+
+async function autochargeFailed(inv: Invoice, reason: string) {
+  await db().from("invoices").update({ autocharge_status: "failed" }).eq("id", inv.id);
+  const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
+  let withLink = inv;
+  try { withLink = await attachPaymentLink(inv, client); } catch { /* the daily job retries */ }
+  const t = templates.autochargeFailed(agency.legal_name, client.name, inv.number, inv.total_paise, withLink.payment_link_url, invoiceUrl(inv.token));
+  await sendEmail(client.email, t.subject, t.html);
+  await alertAgency(`Automatic charge for ${inv.number} (${displayName(client)}) failed: ${reason}. The client was emailed a pay link.`);
+}
+
+/** Daily job step: charge invoices whose notice period has passed. */
+async function runAutocharges(today: string): Promise<string[]> {
+  const log: string[] = [];
+  const due = await db().from("invoices").select("*").eq("autocharge_status", "scheduled").lte("autocharge_on", today)
+    .in("status", ["issued", "overdue"]);
+  if (due.error) throw new Error(due.error.message);
+  for (const inv of (due.data ?? []) as Invoice[]) {
+    // Claim it so two runs can't charge twice.
+    const claim = await db().from("invoices").update({ autocharge_status: "processing" })
+      .eq("id", inv.id).eq("autocharge_status", "scheduled").select("id");
+    if (!claim.data?.length) continue;
+    try {
+      const m = await activeMandate(inv.client_id);
+      if (!m?.razorpay_token_id || !m.razorpay_customer_id) throw new Error("no active saved payment method");
+      if (inv.total_paise > m.max_amount_paise) throw new Error("amount is above the approved limit");
+      const client = await getClient(inv.client_id);
+      const order = await createOrder({ amountPaise: inv.total_paise, receipt: inv.number, notes: { invoice_id: inv.id } });
+      await db().from("invoices").update({ razorpay_order_id: order.id }).eq("id", inv.id);
+      await createRecurringPayment({
+        orderId: order.id, customerId: m.razorpay_customer_id, tokenId: m.razorpay_token_id,
+        amountPaise: inv.total_paise, email: client.email, contact: client.phone,
+        description: `Invoice ${inv.number}`, notes: { invoice_id: inv.id },
+      });
+      log.push(`charging ${inv.number}`);
+    } catch (e) {
+      await autochargeFailed(inv, (e as Error).message);
+    }
+  }
+  return log;
+}
+
+/** A one-off invoice outside any proposal. */
+export async function createStandaloneInvoice(opts: {
+  clientId: string; lines: Line[]; dueDays: number; notes: string | null;
+  collect: "request" | "autocharge" | "none";
+}): Promise<{ invoice: Invoice; warning?: string }> {
+  const [agency, client] = await Promise.all([getAgency(), getClient(opts.clientId)]);
+  let inv = await createInvoice({ agency, client, lines: opts.lines, dueDays: opts.dueDays, notes: opts.notes });
+  let warning: string | undefined;
+  if (opts.collect !== "none") {
+    try {
+      inv = await attachPaymentLink(inv, client);
+    } catch (e) {
+      warning = `Payment link failed (the daily job will retry): ${(e as Error).message}`;
+    }
+  }
+  await emailInvoice(agency, client, inv);
+  if (opts.collect === "autocharge") {
+    const err = await scheduleAutocharge(inv.id);
+    if (err) warning = `Invoice sent, but not scheduled for automatic charge: ${err}`;
+  }
+  return { invoice: inv, warning };
 }

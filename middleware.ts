@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, expectedSessionToken, safeEqual } from "@/lib/auth";
 
 // Public: client-facing pages, login, Razorpay webhook, cron (has its own secret).
-const PUBLIC = [/^\/p\//, /^\/i\//, /^\/login/, /^\/api\/login/, /^\/api\/proposals\/[^/]+\/accept/, /^\/api\/webhooks\//, /^\/api\/cron\//];
+const PUBLIC = [/^\/p\//, /^\/i\//, /^\/pm\//, /^\/api\/pm\//, /^\/login/, /^\/api\/login/, /^\/api\/proposals\/[^/]+\/accept/, /^\/api\/webhooks\//, /^\/api\/cron\//];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;

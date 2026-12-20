@@ -51,7 +51,7 @@ export default async function PublicProposal({ params, searchParams }: {
       {p.status === "accepted" ? (
         <div className="success">
           Accepted by {p.accepted_name} on {fmtDate(p.accepted_at)}. Thank you! Check your email for
-          {upfront > 0 ? " your first invoice" : ""}{upfront > 0 && monthly > 0 ? " and" : ""}{monthly > 0 ? " a link to set up monthly autopay" : ""}.
+          {upfront > 0 ? " your first invoice" : ""}{upfront > 0 && monthly > 0 ? " and" : ""}{monthly > 0 ? " a link to set up monthly autopay" : ""}{p.collect_payment_method ? (upfront > 0 || monthly > 0 ? ", and" : "") + " a link to set up automatic payments for future invoices" : ""}.
         </div>
       ) : (
         <form action={`/api/proposals/${token}/accept`} method="post" className="card noprint" style={{ marginTop: 24 }}>

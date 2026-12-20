@@ -19,6 +19,7 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Dates are India time (`todayIST()`).
 - Every payment outside a payment link (manual, statement CSV, Smart Collect) goes through `recordOfflinePayment` in `lib/billing.ts`: it refuses an already-paid invoice and a UTR (`payment_reference`, unique) already used.
 - Smart Collect is behind `RAZORPAY_SMART_COLLECT=on`; unmatched credits go to `unmatched_credits` and are applied on `/reconcile`.
+- Saved payment methods (`payment_mandates`): charges go only through `scheduleAutocharge` → daily `runAutocharges`, which emails the pre-debit notice ≥24h ahead (RBI) and claims `scheduled → processing` before charging. Never charge a token directly.
 - Schema changes: edit `supabase/schema.sql` **and** add a file in `supabase/migrations/`.
 
 ## Commands

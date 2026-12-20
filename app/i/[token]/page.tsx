@@ -67,6 +67,11 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
         </tbody>
       </table>
 
+      {inv.notes && <p style={{ whiteSpace: "pre-wrap", fontSize: 14, marginTop: 16 }}>{inv.notes}</p>}
+      {!paid && inv.autocharge_status === "scheduled" && (
+        <p className="muted" style={{ fontSize: 14 }}>This invoice will be collected automatically from your saved payment method on or after {fmtDate(inv.autocharge_on)}.</p>
+      )}
+
       {open && (qr || c.va_account_number || a.bank_details) && (
         <div className="row" style={{ marginTop: 24, fontSize: 14, alignItems: "flex-start", gap: 24 }}>
           {qr && (

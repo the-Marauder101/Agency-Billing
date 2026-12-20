@@ -29,6 +29,10 @@ export default async function NewProposal() {
         <label>Scope of work</label><textarea name="scope" rows={6} placeholder="What's included, deliverables, timelines…" />
         <h4>Pricing</h4>
         <ItemsEditor />
+        <label style={{ display: "flex", gap: 6, alignItems: "center", color: "var(--ink)" }}>
+          <input type="checkbox" name="collect_payment_method" defaultChecked style={{ width: "auto" }} />
+          On acceptance, ask the client to save a payment method (bank mandate or card) for future invoices
+        </label>
         <label>Terms</label><textarea name="terms" rows={6} defaultValue={DEFAULT_TERMS} />
         <p><button>Save proposal</button></p>
       </form>
