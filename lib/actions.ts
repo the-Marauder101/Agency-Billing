@@ -9,6 +9,7 @@ import { sendEmail, templates } from "./email";
 import {
   proposalUrl, attachPaymentLink, recordOfflinePayment, ensureVirtualAccount,
   requestPaymentMethod, scheduleAutocharge, createStandaloneInvoice, getClient,
+  saveDraftInvoice, issueDraftInvoice, deleteDraftInvoice, draftThisMonth,
 } from "./billing";
 import { readStatement, suggestMatches, type Suggestion } from "./reconcile";
 import { todayIST } from "./money";
@@ -39,7 +40,7 @@ export async function saveSettings(f: FormData) {
 export async function createClientAction(f: FormData) {
   await requireAdmin();
   must(await db().from("clients").insert({
-    name: str(f, "name"), company: opt(f, "company"), email: str(f, "email").toLowerCase(),
+    name: str(f, "name"), company: opt(f, "company"), email: opt(f, "email")?.toLowerCase() ?? null,
     phone: opt(f, "phone"), gstin: opt(f, "gstin")?.toUpperCase() ?? null,
     state_code: str(f, "state_code"), address: opt(f, "address"),
   }).select("id"), "create client");
@@ -79,6 +80,7 @@ export async function sendProposal(f: FormData) {
   const id = str(f, "id");
   const p = must(await db().from("proposals").select("*, clients(*)").eq("id", id).single(), "proposal") as
     { id: string; token: string; title: string; status: string; clients: Client };
+  if (!p.clients.email) throw new Error("Add the client's email first");
   const agency = await getAgency();
   const t = templates.proposal(agency.legal_name, p.clients.name, p.title, proposalUrl(p.token));
   await sendEmail(p.clients.email, t.subject, t.html);
@@ -203,27 +205,107 @@ export async function scheduleAutochargeAction(f: FormData) {
   redirect("/invoices?" + (err ? "error=" + encodeURIComponent(err) : "msg=" + encodeURIComponent("Charge scheduled and the client notified.")));
 }
 
-type LineInput = { description: string; amount: string; sac_code?: string };
+type LineInput = { description: string; amount: string; sac_code?: string; service_id?: string };
 
-export async function createStandaloneInvoiceAction(f: FormData) {
-  await requireAdmin();
-  const lines = (JSON.parse(str(f, "lines") || "[]") as LineInput[])
+function parseLines(f: FormData, defaultSac: string) {
+  return (JSON.parse(str(f, "lines") || "[]") as LineInput[])
     .filter((l) => l.description || l.amount)
     .map((l, i) => {
       const amount = toPaise(l.amount);
-      if (!l.description || !(amount > 0)) throw new Error(`Line ${i + 1}: description and amount are required`);
-      return { description: l.description, amount_paise: amount, sac_code: l.sac_code || null };
+      if (!l.description || !(amount >= 0) || Number.isNaN(amount)) throw new Error(`Line ${i + 1}: description and amount are required`);
+      return { description: l.description.trim(), amount_paise: amount, sac_code: l.sac_code || defaultSac, service_id: l.service_id || null };
     });
-  if (!lines.length) throw new Error("Add at least one line");
+}
+const collectOf = (f: FormData) =>
+  (["request", "autocharge", "none"].includes(str(f, "collect")) ? str(f, "collect") : "request") as "request" | "autocharge" | "none";
+
+export async function createStandaloneInvoiceAction(f: FormData) {
+  await requireAdmin();
   const agency = await getAgency();
-  const collect = (["request", "autocharge", "none"].includes(str(f, "collect")) ? str(f, "collect") : "request") as "request" | "autocharge" | "none";
-  const { warning } = await createStandaloneInvoice({
-    clientId: str(f, "client_id"),
-    lines: lines.map((l) => ({ ...l, sac_code: l.sac_code ?? agency.default_sac })),
+  const lines = parseLines(f, agency.default_sac);
+  if (!lines.length) throw new Error("Add at least one line");
+  const draft = str(f, "intent") === "draft";
+  const { invoice, warning } = await createStandaloneInvoice({
+    clientId: str(f, "client_id"), lines,
     dueDays: Math.max(0, Number(str(f, "due_days") || agency.payment_terms_days)),
-    notes: opt(f, "notes"),
-    collect,
+    notes: opt(f, "notes"), collect: collectOf(f), draft,
   });
   revalidatePath("/invoices");
-  redirect("/invoices?" + (warning ? "error=" + encodeURIComponent(warning) : "msg=" + encodeURIComponent("Invoice created and emailed.")));
+  if (draft) redirect(`/invoices/${invoice.id}?msg=` + encodeURIComponent("Draft saved. Nothing has been sent."));
+  redirect(`/invoices/${invoice.id}?` + (warning ? "error=" + encodeURIComponent(warning) : "msg=" + encodeURIComponent(`Invoice ${invoice.number} issued and emailed.`)));
+}
+
+export async function saveDraftAction(f: FormData) {
+  await requireAdmin();
+  const agency = await getAgency();
+  const id = str(f, "id");
+  await saveDraftInvoice(id, { clientId: str(f, "client_id"), lines: parseLines(f, agency.default_sac), dueDate: opt(f, "due_date"), notes: opt(f, "notes") });
+  revalidatePath("/invoices");
+  if (str(f, "intent") === "issue") {
+    const { invoice, warning } = await issueDraftInvoice(id, collectOf(f));
+    redirect(`/invoices/${id}?` + (warning ? "error=" + encodeURIComponent(warning) : "msg=" + encodeURIComponent(`Invoice ${invoice.number} issued and emailed.`)));
+  }
+  redirect(`/invoices/${id}?msg=` + encodeURIComponent("Draft saved."));
+}
+
+export async function deleteDraftAction(f: FormData) {
+  await requireAdmin();
+  await deleteDraftInvoice(str(f, "id"));
+  revalidatePath("/invoices");
+  redirect("/invoices?msg=" + encodeURIComponent("Draft deleted."));
+}
+
+export async function draftThisMonthAction() {
+  await requireAdmin();
+  const { created, skipped } = await draftThisMonth();
+  revalidatePath("/invoices");
+  redirect("/invoices?status=draft&" + (skipped.length ? "error=" + encodeURIComponent(`Skipped: ${skipped.join("; ")}`) + "&" : "")
+    + "msg=" + encodeURIComponent(created ? `${created} draft invoice(s) created for this month. Review and issue them.` : "Nothing new to bill this month."));
+}
+
+// ---------- Services & clients ----------
+
+const cycleOf = (f: FormData) =>
+  (["monthly", "quarterly", "one_off"].includes(str(f, "billing_cycle")) ? str(f, "billing_cycle") : "monthly") as "monthly" | "quarterly" | "one_off";
+
+export async function saveService(f: FormData) {
+  await requireAdmin();
+  const row = {
+    name: str(f, "name"), description: opt(f, "description"), default_price_paise: toPaise(str(f, "price") || "0"),
+    billing_cycle: cycleOf(f), sac_code: opt(f, "sac_code"), active: f.get("active") !== "off",
+  };
+  if (!row.name || Number.isNaN(row.default_price_paise)) throw new Error("Name and a valid price are required");
+  const id = str(f, "id");
+  if (id) must(await db().from("services").update(row).eq("id", id).select("id"), "update service");
+  else must(await db().from("services").insert(row).select("id"), "add service");
+  revalidatePath("/services");
+  redirect("/services?msg=" + encodeURIComponent("Saved."));
+}
+
+export async function updateClientAction(f: FormData) {
+  await requireAdmin();
+  const id = str(f, "id");
+  must(await db().from("clients").update({
+    name: str(f, "name"), company: opt(f, "company"), email: opt(f, "email")?.toLowerCase() ?? null,
+    phone: opt(f, "phone"), gstin: opt(f, "gstin")?.toUpperCase() ?? null, state_code: str(f, "state_code"),
+    address: opt(f, "address"), notes: opt(f, "notes"), status: str(f, "status") === "inactive" ? "inactive" : "active",
+  }).eq("id", id).select("id"), "update client");
+  revalidatePath(`/clients/${id}`);
+  redirect(`/clients/${id}?msg=` + encodeURIComponent("Client saved."));
+}
+
+export async function saveClientService(f: FormData) {
+  await requireAdmin();
+  const clientId = str(f, "client_id");
+  const row = {
+    client_id: clientId, service_id: str(f, "service_id"), price_paise: toPaise(str(f, "price") || "0"),
+    billing_cycle: cycleOf(f), status: (["active", "paused", "ended"].includes(str(f, "status")) ? str(f, "status") : "active"),
+    start_date: opt(f, "start_date"), notes: opt(f, "notes"),
+  };
+  if (Number.isNaN(row.price_paise)) throw new Error("Enter a valid price");
+  const id = str(f, "id");
+  if (id) must(await db().from("client_services").update(row).eq("id", id).select("id"), "update client service");
+  else must(await db().from("client_services").insert(row).select("id"), "add client service");
+  revalidatePath(`/clients/${clientId}`);
+  redirect(`/clients/${clientId}?msg=` + encodeURIComponent("Service saved."));
 }

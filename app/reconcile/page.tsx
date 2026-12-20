@@ -1,4 +1,4 @@
-import Shell from "@/components/Shell";
+import Shell, { PageHeader } from "@/components/Shell";
 import { db } from "@/lib/db";
 import { inr, fmtDate } from "@/lib/money";
 import { applyUnmatchedCredit } from "@/lib/actions";
@@ -17,6 +17,7 @@ export default async function Reconcile() {
 
   return (
     <Shell>
+      <PageHeader title="Reconcile" sub="Match money that came in by bank transfer or UPI to open invoices." />
       {!!credits.data?.length && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Payments waiting to be applied</h3>
@@ -49,7 +50,7 @@ export default async function Reconcile() {
       )}
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Match a bank statement</h3>
+        <h3>Match a bank statement</h3>
         <p className="muted">
           In net banking, download your account statement as <b>CSV</b> (for Excel files, open and “Save as CSV”).
           Upload it here: we suggest which credits pay which open invoices, you tick the ones that are right, and they&apos;re marked paid.

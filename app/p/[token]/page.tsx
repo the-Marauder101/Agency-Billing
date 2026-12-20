@@ -20,7 +20,7 @@ export default async function PublicProposal({ params, searchParams }: {
   const monthly = items.filter((i) => i.kind === "retainer").reduce((s, i) => s + i.amount_paise, 0);
 
   return (
-    <div className="doc">
+    <div className="public"><div className="doc">
       <p className="muted">{agency.legal_name}</p>
       <h1>{p.title}</h1>
       <p>Prepared for <b>{p.clients.company || p.clients.name}</b> · {fmtDate(p.created_at)}</p>
@@ -65,6 +65,6 @@ export default async function PublicProposal({ params, searchParams }: {
           <p><button>Accept proposal</button></p>
         </form>
       )}
-    </div>
+    </div></div>
   );
 }

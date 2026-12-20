@@ -9,10 +9,13 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Business logic lives in `lib/billing.ts` (accept proposal, issue milestone, start retainer, webhook handlers, daily job).
 - Admin mutations are server actions in `lib/actions.ts`; every one calls `requireAdmin()` first – keep it that way, because server actions can be POSTed from public pages.
 - Auth: single admin password → HMAC cookie (`lib/auth.ts`, `middleware.ts`). Public routes are listed in `middleware.ts`.
-- Public pages: `/p/[token]` proposal, `/i/[token]` invoice (print to PDF).
+- Public pages: `/p/[token]` proposal, `/i/[token]` invoice (print to PDF), `/pm/[token]` save a payment method.
+- UI: `components/Shell.tsx` (sidebar, `PageHeader`, `Pill`, `Flash`) + tokens/components in `app/globals.css`.
 
 ## Invariants
-- Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY). Never delete an invoice.
+- Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY), assigned when an invoice is issued. Never delete an issued invoice; drafts (`status='draft'`, no number) are editable and deletable.
+- Clients may have no email (imported); `sendEmail` skips a null address, so nothing is sent to them.
+- `client_services` holds each client's price per service; "Draft this month's bills" (`draftThisMonth`) creates drafts once per period via `last_billed_period`.
 - Milestones are billed exactly once: `issueMilestone` claims the row with `billed=false → true` before creating the invoice.
 - Retainer invoices are created on `subscription.charged`, deduped by `razorpay_payment_id`.
 - Webhooks are deduped by `x-razorpay-event-id` in `webhook_events`; on failure the row is deleted so Razorpay retries.

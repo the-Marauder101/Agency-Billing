@@ -1,4 +1,5 @@
-import Shell, { Pill } from "@/components/Shell";
+import Link from "next/link";
+import Shell, { Pill, PageHeader } from "@/components/Shell";
 import { db, type ProposalItem } from "@/lib/db";
 import { inr, fmtDate } from "@/lib/money";
 import { sendProposal } from "@/lib/actions";
@@ -15,20 +16,21 @@ export default async function ProposalDetail({ params }: { params: Promise<{ id:
 
   return (
     <Shell>
+      <PageHeader crumb={<Link href="/proposals">← Proposals</Link>} title={<>{p.title} <Pill s={p.status} /></>}
+        sub={<>For <Link href={`/clients/${p.client_id}`}>{p.clients.company || p.clients.name}</Link>{p.clients.email ? ` · ${p.clients.email}` : " · no email yet"}</>}
+        actions={<a className="btn secondary" href={link} target="_blank">Preview client page</a>} />
       <div className="card">
-        <div className="row"><h3 style={{ margin: 0, marginRight: "auto" }}>{p.title}</h3><Pill s={p.status} /></div>
-        <p className="muted">For {p.clients.company || p.clients.name} · {p.clients.email}</p>
-        <p>Client link: <a href={link} target="_blank">{link}</a></p>
+        <label style={{ marginTop: 0 }}>Client link</label><input readOnly value={link} />
         {p.status !== "accepted" && (
-          <form action={sendProposal}><input type="hidden" name="id" value={p.id} />
-            <button>{p.status === "draft" ? "Email proposal to client" : "Resend email"}</button>
+          <form action={sendProposal} className="form-actions"><input type="hidden" name="id" value={p.id} />
+            <button disabled={!p.clients.email}>{p.status === "draft" ? "Email proposal to client" : "Resend email"}</button>
           </form>
         )}
         {p.status === "accepted" && (
           <p className="success">Accepted by {p.accepted_name} on {fmtDate(p.accepted_at)} (IP {p.accepted_ip}).</p>
         )}
       </div>
-      <div className="card">
+      <div className="card flush">
         <table>
           <thead><tr><th>Item</th><th>Billing</th><th className="r">Amount (pre-GST)</th></tr></thead>
           <tbody>

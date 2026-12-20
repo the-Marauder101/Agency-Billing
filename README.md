@@ -17,6 +17,8 @@ Proposal → client accepts online → billing runs on its own.
 | Payment method on file | Client saves a bank e-mandate or card once (on proposal acceptance, or when you click **Request payment method**); shows on the client row |
 | Standalone invoice | **Invoices → New invoice**: send a payment request (pay link) or charge the saved method |
 | Charge saved method | Client gets a pre-debit email at once; the daily job charges it 2 days later (RBI: ≥24h notice); failure → client gets a pay link, you get an alert |
+| Services & prices | **Services** lists what you sell; each client has its own price per service on their page |
+| Monthly billing | **Draft this month's bills** creates a draft per active client service; edit, then **Issue & send** |
 | Proposal not accepted | Reminders 3, 7 and 14 days after sending; you're alerted after the last |
 | Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
 

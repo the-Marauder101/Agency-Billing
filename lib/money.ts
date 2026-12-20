@@ -1,6 +1,8 @@
 /** ₹ formatting in Indian digit grouping, from paise. */
 export function inr(paise: number): string {
-  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(paise / 100);
+  // Whole rupees print without ".00"; amounts with paise keep two decimals.
+  const whole = paise % 100 === 0;
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 }).format(paise / 100);
 }
 
 /** "12,500.50" or "12500" -> 1250050 paise. Returns NaN on bad input. */

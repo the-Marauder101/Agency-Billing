@@ -4,7 +4,11 @@ import { inr, fmtDate } from "./money";
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-export async function sendEmail(to: string, subject: string, html: string): Promise<void> {
+export async function sendEmail(to: string | null | undefined, subject: string, html: string): Promise<void> {
+  if (!to) {
+    console.warn(`[email skipped: client has no email] subject=${subject}`);
+    return;
+  }
   const key = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
   if (!key || !from) {

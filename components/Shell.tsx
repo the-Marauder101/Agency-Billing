@@ -1,25 +1,42 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
+import Nav from "./Nav";
 
-/** Admin page frame with navigation. */
+/** Admin page frame: sidebar navigation + content column. */
 export default function Shell({ children }: { children: ReactNode }) {
   return (
-    <>
-      <nav className="nav noprint">
-        <b>Agency Billing</b>
-        <Link href="/">Dashboard</Link>
-        <Link href="/clients">Clients</Link>
-        <Link href="/proposals">Proposals</Link>
-        <Link href="/invoices">Invoices</Link>
-        <Link href="/reconcile">Reconcile</Link>
-        <Link href="/settings">Settings</Link>
-        <form action="/api/logout" method="post"><button className="secondary">Log out</button></form>
-      </nav>
-      <main>{children}</main>
-    </>
+    <div className="app">
+      <aside className="sidebar noprint">
+        <div className="brand"><span className="brand-mark">₹</span>Agency Billing</div>
+        <Nav />
+        <div className="sidebar-foot">
+          <form action="/api/logout" method="post"><button className="sm">Log out</button></form>
+        </div>
+      </aside>
+      <div className="main"><div className="content">{children}</div></div>
+    </div>
   );
 }
 
+const LABELS: Record<string, string> = { link_sent: "link sent", one_off: "one-off" };
 export function Pill({ s }: { s: string }) {
-  return <span className={`pill ${s}`}>{s}</span>;
+  return <span className={`pill ${s}`}>{LABELS[s] ?? s}</span>;
+}
+
+/** Page title row with optional breadcrumb, subtitle and action buttons. */
+export function PageHeader({ title, sub, crumb, actions }: { title: ReactNode; sub?: ReactNode; crumb?: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="page-head">
+      <div>
+        {crumb && <span className="crumb">{crumb}</span>}
+        <h1>{title}</h1>
+        {sub && <div className="sub">{sub}</div>}
+      </div>
+      {actions && <div className="actions">{actions}</div>}
+    </div>
+  );
+}
+
+/** Success / error banners from ?msg= and ?error= query params. */
+export function Flash({ msg, error }: { msg?: string; error?: string }) {
+  return <>{error && <p className="error">{error}</p>}{msg && <p className="success">{msg}</p>}</>;
 }

@@ -1,67 +1,90 @@
 import Link from "next/link";
-import Shell, { Pill } from "@/components/Shell";
-import { db } from "@/lib/db";
+import Shell, { PageHeader, Pill } from "@/components/Shell";
+import { db, getAgency } from "@/lib/db";
 import { inr, fmtDate, todayIST } from "@/lib/money";
+import { draftThisMonthAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
 
 export default async function Dashboard() {
-  const monthStart = todayIST().slice(0, 8) + "01";
-  const [open, paidMonth, subs, recent] = await Promise.all([
-    db().from("invoices").select("total_paise, status").in("status", ["issued", "overdue"]),
+  const today = todayIST();
+  const monthStart = today.slice(0, 8) + "01";
+  const [open, paidMonth, drafts, cs, recent, agency, proposals] = await Promise.all([
+    db().from("invoices").select("id, number, total_paise, status, due_date, clients(name, company)").in("status", ["issued", "overdue"]).order("due_date"),
     db().from("invoices").select("total_paise").eq("status", "paid").gte("paid_at", monthStart),
-    db().from("subscriptions").select("*, clients(name, company)").order("created_at", { ascending: false }),
-    db().from("invoices").select("*, clients(name, company)").order("created_at", { ascending: false }).limit(10),
+    db().from("invoices").select("total_paise").eq("status", "draft"),
+    db().from("client_services").select("price_paise, billing_cycle, clients!inner(status)").eq("status", "active").eq("clients.status", "active"),
+    db().from("invoices").select("id, number, total_paise, status, paid_at, payment_method, clients(name, company)").eq("status", "paid").order("paid_at", { ascending: false }).limit(6),
+    getAgency(),
+    db().from("proposals").select("id, title, status, sent_at, clients(name, company)").eq("status", "sent").order("sent_at"),
   ]);
+  type Row = { id: string; number: string; total_paise: number; status: string; due_date: string; clients: { name: string; company: string | null } | null };
+  const openRows = (open.data ?? []) as unknown as Row[];
   const sum = (rows: { total_paise: number }[] | null) => (rows ?? []).reduce((s, r) => s + r.total_paise, 0);
-  const overdue = (open.data ?? []).filter((r) => r.status === "overdue");
-  const activeSubs = (subs.data ?? []).filter((s) => s.status === "active");
-  const mrr = activeSubs.reduce((s, r) => s + r.base_paise, 0);
+  const overdue = openRows.filter((r) => r.status === "overdue");
+  const mrr = (cs.data ?? []).reduce((s, r) => s + (r.billing_cycle === "monthly" ? r.price_paise : r.billing_cycle === "quarterly" ? r.price_paise / 3 : 0), 0);
+  const setupNeeded = !agency.gstin || agency.legal_name === "Your Agency Pvt Ltd";
+  const name = (r: { clients: { name: string; company: string | null } | null }) => r.clients?.company || r.clients?.name;
 
   return (
     <Shell>
-      <div className="grid">
-        <div className="card stat"><small>Outstanding</small><b>{inr(sum(open.data))}</b></div>
-        <div className="card stat"><small>Overdue ({overdue.length})</small><b style={{ color: "var(--bad)" }}>{inr(sum(overdue))}</b></div>
-        <div className="card stat"><small>Collected this month</small><b>{inr(sum(paidMonth.data))}</b></div>
-        <div className="card stat"><small>Monthly retainers (pre-GST)</small><b>{inr(mrr)}</b></div>
+      <PageHeader title="Dashboard" sub={new Date(today + "T00:00:00Z").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}
+        actions={<>
+          <form action={draftThisMonthAction}><button className="secondary">Draft this month&apos;s bills</button></form>
+          <Link className="btn" href="/invoices/new">New invoice</Link>
+        </>} />
+      {setupNeeded && <p className="notice">Finish setup: add your legal name, GSTIN, state and UPI ID in <Link href="/settings">Settings</Link>. GST is only added to invoices once your GSTIN is set.</p>}
+
+      <div className="stats">
+        <div className="stat"><small>Outstanding</small><b className="num">{inr(sum(openRows))}</b><div className="hint">{openRows.length} unpaid invoice(s)</div></div>
+        <div className={`stat${overdue.length ? " bad" : ""}`}><small>Overdue</small><b className="num">{inr(sum(overdue))}</b><div className="hint">{overdue.length} invoice(s)</div></div>
+        <div className="stat ok"><small>Collected this month</small><b className="num">{inr(sum(paidMonth.data))}</b></div>
+        <div className="stat"><small>Recurring revenue</small><b className="num">{inr(Math.round(mrr))}</b><div className="hint">per month, before GST</div></div>
+        <div className="stat"><small>Drafts to review</small><b className="num">{inr(sum(drafts.data))}</b><div className="hint"><Link href="/invoices?status=draft">{drafts.data?.length ?? 0} draft(s)</Link></div></div>
       </div>
 
-      <div className="card">
-        <div className="row"><h3 style={{ margin: 0, marginRight: "auto" }}>Recent invoices</h3><Link href="/proposals/new" className="btn">New proposal</Link></div>
-        <table>
-          <thead><tr><th>Number</th><th>Client</th><th>Due</th><th className="r">Total</th><th>Status</th></tr></thead>
-          <tbody>
-            {(recent.data ?? []).map((i) => (
-              <tr key={i.id}>
-                <td><a href={`/i/${i.token}`} target="_blank">{i.number}</a></td>
-                <td>{i.clients?.company || i.clients?.name}</td>
-                <td>{fmtDate(i.due_date)}</td>
-                <td className="r">{inr(i.total_paise)}</td>
-                <td><Pill s={i.status} /></td>
-              </tr>
-            ))}
-            {!recent.data?.length && <tr><td colSpan={5} className="muted">No invoices yet. Create a proposal to get started.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>Retainers</h3>
-        <table>
-          <thead><tr><th>Client</th><th className="r">Monthly (pre-GST)</th><th>Status</th><th>Autopay link</th></tr></thead>
-          <tbody>
-            {(subs.data ?? []).map((s) => (
-              <tr key={s.id}>
-                <td>{s.clients?.company || s.clients?.name}</td>
-                <td className="r">{inr(s.base_paise)}</td>
-                <td><Pill s={s.status} /></td>
-                <td>{s.status === "created" ? <a href={s.short_url} target="_blank">Waiting for client</a> : <span className="muted">—</span>}</td>
-              </tr>
-            ))}
-            {!subs.data?.length && <tr><td colSpan={4} className="muted">No retainers yet.</td></tr>}
-          </tbody>
-        </table>
+      <div className="grid-2">
+        <div className="card flush">
+          <div className="card-head"><h3>Waiting for payment</h3><div className="actions"><Link className="btn ghost sm" href="/invoices?status=open">All unpaid</Link></div></div>
+          <table>
+            <tbody>
+              {openRows.slice(0, 8).map((i) => (
+                <tr key={i.id}>
+                  <td><Link href={`/invoices/${i.id}`}><b>{name(i)}</b></Link><div className="muted">{i.number} · due {fmtDate(i.due_date)}</div></td>
+                  <td className="r num">{inr(i.total_paise)}<div><Pill s={i.status} /></div></td>
+                </tr>
+              ))}
+              {!openRows.length && <tr><td className="empty">Nothing outstanding.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div className="card flush">
+            <div className="card-head"><h3>Recent payments</h3></div>
+            <table>
+              <tbody>
+                {(recent.data ?? []).map((i) => (
+                  <tr key={i.id}>
+                    <td><b>{name(i as unknown as Row)}</b><div className="muted">{i.number} · {fmtDate(i.paid_at)}</div></td>
+                    <td className="r num" style={{ color: "var(--ok)" }}>+{inr(i.total_paise)}<div className="muted">{(i.payment_method ?? "").replace(/_/g, " ").toUpperCase()}</div></td>
+                  </tr>
+                ))}
+                {!recent.data?.length && <tr><td className="empty">No payments yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="card flush">
+            <div className="card-head"><h3>Proposals awaiting acceptance</h3></div>
+            <table>
+              <tbody>
+                {(proposals.data ?? []).map((p) => (
+                  <tr key={p.id}><td><Link href={`/proposals/${p.id}`}><b>{p.title}</b></Link><div className="muted">{(p.clients as unknown as Row["clients"])?.company || (p.clients as unknown as Row["clients"])?.name} · sent {fmtDate(p.sent_at)}</div></td></tr>
+                ))}
+                {!proposals.data?.length && <tr><td className="empty">None waiting.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </Shell>
   );

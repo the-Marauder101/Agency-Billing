@@ -16,7 +16,7 @@ export default async function SavePaymentMethod({ params, searchParams }: {
   const done = m.status === "active" || m.status === "pending";
 
   return (
-    <div className="doc">
+    <div className="public"><div className="doc">
       <p className="muted">{agency.legal_name}</p>
       <h1>Set up automatic payments</h1>
       <p>For <b>{m.clients.company || m.clients.name}</b>. Authorise once, and future invoices from {agency.legal_name} are collected automatically.</p>
@@ -47,6 +47,6 @@ export default async function SavePaymentMethod({ params, searchParams }: {
         </>
       )}
       <p className="muted" style={{ fontSize: 12, marginTop: 24 }}>Payments are processed securely by Razorpay. We never see or store your card or bank login details.</p>
-    </div>
+    </div></div>
   );
 }

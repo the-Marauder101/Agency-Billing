@@ -23,7 +23,7 @@ async function rzp<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
   return json as T;
 }
 
-type Customer = { name: string; email: string; contact?: string | null };
+type Customer = { name: string; email?: string | null; contact?: string | null };
 
 /** One-off payment link (UPI, cards, netbanking, wallets). Used for milestone invoices. */
 export function createPaymentLink(opts: {
@@ -36,8 +36,8 @@ export function createPaymentLink(opts: {
     accept_partial: false,
     reference_id: opts.referenceId.slice(0, 40),
     description: opts.description.slice(0, 2048),
-    customer: { name: opts.customer.name, email: opts.customer.email, ...(opts.customer.contact ? { contact: opts.customer.contact } : {}) },
-    notify: { sms: !!opts.customer.contact, email: true },
+    customer: { name: opts.customer.name, ...(opts.customer.email ? { email: opts.customer.email } : {}), ...(opts.customer.contact ? { contact: opts.customer.contact } : {}) },
+    notify: { sms: !!opts.customer.contact, email: !!opts.customer.email },
     reminder_enable: false, // our cron sends reminders
     callback_url: opts.callbackUrl,
     callback_method: "get",
@@ -70,7 +70,7 @@ export function createSubscription(opts: {
     customer_notify: 1,
     ...(opts.startAt ? { start_at: opts.startAt } : {}),
     notify_info: {
-      notify_email: opts.customer.email,
+      ...(opts.customer.email ? { notify_email: opts.customer.email } : {}),
       ...(opts.customer.contact ? { notify_phone: opts.customer.contact } : {}),
     },
     notes: opts.notes ?? {},
@@ -99,7 +99,7 @@ export const smartCollectEnabled = () => process.env.RAZORPAY_SMART_COLLECT === 
 /** Creates (or returns the existing) Razorpay customer for this email/contact. */
 export function createCustomer(c: Customer) {
   return rzp<{ id: string }>("POST", "/customers", {
-    name: c.name.slice(0, 50), email: c.email, ...(c.contact ? { contact: c.contact } : {}), fail_existing: "0",
+    name: c.name.slice(0, 50), ...(c.email ? { email: c.email } : {}), ...(c.contact ? { contact: c.contact } : {}), fail_existing: "0",
   });
 }
 
@@ -139,7 +139,7 @@ export function createRegistrationLink(opts: {
 }) {
   return rzp<{ id: string; short_url: string; customer_id: string; status: string }>(
     "POST", "/subscription_registration/auth_links", {
-      customer: { name: opts.customer.name.slice(0, 50), email: opts.customer.email, ...(opts.customer.contact ? { contact: opts.customer.contact } : {}) },
+      customer: { name: opts.customer.name.slice(0, 50), ...(opts.customer.email ? { email: opts.customer.email } : {}), ...(opts.customer.contact ? { contact: opts.customer.contact } : {}) },
       type: "link",
       // E-mandate registration is free for the client; card registration is a ₹1 authorisation.
       amount: opts.method === "card" ? 100 : 0,
@@ -169,10 +169,10 @@ export function createOrder(opts: { amountPaise: number; receipt: string; notes?
 /** Debit a saved mandate. The result arrives later as payment.captured / payment.failed. */
 export function createRecurringPayment(opts: {
   orderId: string; customerId: string; tokenId: string; amountPaise: number;
-  email: string; contact?: string | null; description: string; notes?: Record<string, string>;
+  email: string | null; contact?: string | null; description: string; notes?: Record<string, string>;
 }) {
   return rzp<{ razorpay_payment_id?: string }>("POST", "/payments/create/recurring", {
-    email: opts.email,
+    ...(opts.email ? { email: opts.email } : {}),
     ...(opts.contact ? { contact: opts.contact } : {}),
     amount: opts.amountPaise,
     currency: "INR",

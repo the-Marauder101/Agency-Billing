@@ -23,7 +23,7 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
   const qr = upi ? await qrSvg(upi) : null;
 
   return (
-    <div className="doc">
+    <div className="public"><div className="doc">
       <div className="row noprint" style={{ justifyContent: "flex-end", marginBottom: 16 }}>
         {!paid && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(inv.total_paise)}</a>}
         <PrintButton />
@@ -63,7 +63,7 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
           {inv.cgst_paise > 0 && <tr><td colSpan={3} className="r">CGST @ {Number(a.gst_rate) / 2}%</td><td className="r">{inr(inv.cgst_paise)}</td></tr>}
           {inv.sgst_paise > 0 && <tr><td colSpan={3} className="r">SGST @ {Number(a.gst_rate) / 2}%</td><td className="r">{inr(inv.sgst_paise)}</td></tr>}
           {inv.igst_paise > 0 && <tr><td colSpan={3} className="r">IGST @ {a.gst_rate}%</td><td className="r">{inr(inv.igst_paise)}</td></tr>}
-          <tr><td colSpan={3} className="r"><b>Total</b></td><td className="r"><b>{inr(inv.total_paise)}</b></td></tr>
+          <tr className="total-row"><td colSpan={3} className="r"><b>Total</b></td><td className="r"><b>{inr(inv.total_paise)}</b></td></tr>
         </tbody>
       </table>
 
@@ -104,6 +104,6 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
         </p>
       )}
       <p className="muted" style={{ fontSize: 12, marginTop: 32 }}>This is a computer-generated invoice.</p>
-    </div>
+    </div></div>
   );
 }
