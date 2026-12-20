@@ -1,0 +1,104 @@
+import { db, getAgency } from "@/lib/db";
+import { STATES } from "@/lib/gst";
+import { inr, fmtDate } from "@/lib/money";
+import PrintButton from "@/components/PrintButton";
+import { upiUri, qrSvg } from "@/lib/upi";
+
+export const dynamic = "force-dynamic";
+
+/** Public GST tax invoice. Clients print / "Save as PDF" from the browser. */
+export default async function PublicInvoice({ params }: { params: Promise<{ token: string }> }) {
+  const { token } = await params;
+  const { data: inv } = await db().from("invoices").select("*, clients(*), invoice_lines(*)").eq("token", token).maybeSingle();
+  if (!inv) return <div className="doc">Invoice not found.</div>;
+  const a = await getAgency();
+  const c = inv.clients;
+  const paid = inv.status === "paid";
+  const open = !paid && inv.status !== "cancelled";
+
+  // Where to send money outside the Razorpay link. The client's own Smart Collect account
+  // auto-matches; otherwise fall back to the agency's UPI ID / bank details.
+  const payVpa: string | null = c.va_vpa || a.upi_id;
+  const upi = open && payVpa ? upiUri({ vpa: payVpa, payee: a.upi_payee_name || a.legal_name, amountPaise: inv.total_paise, note: inv.number }) : null;
+  const qr = upi ? await qrSvg(upi) : null;
+
+  return (
+    <div className="doc">
+      <div className="row noprint" style={{ justifyContent: "flex-end", marginBottom: 16 }}>
+        {!paid && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(inv.total_paise)}</a>}
+        <PrintButton />
+      </div>
+
+      <div className="row" style={{ alignItems: "flex-start" }}>
+        <div style={{ marginRight: "auto" }}>
+          <h2 style={{ margin: 0 }}>{a.legal_name}</h2>
+          <div style={{ whiteSpace: "pre-wrap", fontSize: 14 }}>{a.address}</div>
+          {a.gstin && <div style={{ fontSize: 14 }}>GSTIN: {a.gstin}</div>}
+          {a.pan && <div style={{ fontSize: 14 }}>PAN: {a.pan}</div>}
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <h1 style={{ margin: 0 }}>{a.gstin ? "Tax Invoice" : "Invoice"}</h1>
+          <div><b>{inv.number}</b></div>
+          <div className="muted">Date: {fmtDate(inv.issue_date)}</div>
+          {!paid && <div className="muted">Due: {fmtDate(inv.due_date)}</div>}
+          <div style={{ marginTop: 6 }}><span className={`pill ${inv.status}`}>{paid ? `Paid ${fmtDate(inv.paid_at)}` : inv.status}</span></div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 24 }}>
+        <div className="muted" style={{ fontSize: 13 }}>Bill to</div>
+        <b>{c.company || c.name}</b>
+        <div style={{ whiteSpace: "pre-wrap", fontSize: 14 }}>{c.address}</div>
+        {c.gstin && <div style={{ fontSize: 14 }}>GSTIN: {c.gstin}</div>}
+        <div style={{ fontSize: 14 }}>Place of supply: {inv.place_of_supply} – {STATES[inv.place_of_supply]}</div>
+      </div>
+
+      <table style={{ marginTop: 24 }}>
+        <thead><tr><th>#</th><th>Description</th><th>SAC</th><th className="r">Amount</th></tr></thead>
+        <tbody>
+          {inv.invoice_lines.map((l: { id: string; description: string; sac_code: string | null; amount_paise: number }, n: number) => (
+            <tr key={l.id}><td>{n + 1}</td><td>{l.description}</td><td>{l.sac_code}</td><td className="r">{inr(l.amount_paise)}</td></tr>
+          ))}
+          <tr><td colSpan={3} className="r">Taxable value</td><td className="r">{inr(inv.subtotal_paise)}</td></tr>
+          {inv.cgst_paise > 0 && <tr><td colSpan={3} className="r">CGST @ {Number(a.gst_rate) / 2}%</td><td className="r">{inr(inv.cgst_paise)}</td></tr>}
+          {inv.sgst_paise > 0 && <tr><td colSpan={3} className="r">SGST @ {Number(a.gst_rate) / 2}%</td><td className="r">{inr(inv.sgst_paise)}</td></tr>}
+          {inv.igst_paise > 0 && <tr><td colSpan={3} className="r">IGST @ {a.gst_rate}%</td><td className="r">{inr(inv.igst_paise)}</td></tr>}
+          <tr><td colSpan={3} className="r"><b>Total</b></td><td className="r"><b>{inr(inv.total_paise)}</b></td></tr>
+        </tbody>
+      </table>
+
+      {open && (qr || c.va_account_number || a.bank_details) && (
+        <div className="row" style={{ marginTop: 24, fontSize: 14, alignItems: "flex-start", gap: 24 }}>
+          {qr && (
+            <div style={{ textAlign: "center" }}>
+              <div style={{ width: 148, height: 148 }} dangerouslySetInnerHTML={{ __html: qr }} />
+              <div className="muted" style={{ fontSize: 12 }}>Scan with any UPI app</div>
+              <div style={{ fontSize: 12 }}>{payVpa}</div>
+              {upi && <a className="btn secondary noprint" style={{ marginTop: 6, fontSize: 13 }} href={upi}>Pay by UPI app</a>}
+            </div>
+          )}
+          {c.va_account_number ? (
+            <div>
+              <div className="muted">Or pay by bank transfer (NEFT / RTGS / IMPS) to your dedicated account</div>
+              <div>Account name: {a.legal_name}</div>
+              <div>Account no: <b>{c.va_account_number}</b></div>
+              <div>IFSC: <b>{c.va_ifsc}</b>{c.va_bank_name ? ` (${c.va_bank_name})` : ""}</div>
+              <div className="muted" style={{ fontSize: 12 }}>Payments to this account are matched to your invoices automatically.</div>
+            </div>
+          ) : a.bank_details && (
+            <div>
+              <div className="muted">Or pay by bank transfer (mention {inv.number})</div>
+              <div style={{ whiteSpace: "pre-wrap" }}>{a.bank_details}</div>
+            </div>
+          )}
+        </div>
+      )}
+      {paid && inv.payment_reference && (
+        <p className="muted" style={{ fontSize: 13, marginTop: 24 }}>
+          Received by {String(inv.payment_method ?? "").toUpperCase()}, ref {inv.payment_reference}.
+        </p>
+      )}
+      <p className="muted" style={{ fontSize: 12, marginTop: 32 }}>This is a computer-generated invoice.</p>
+    </div>
+  );
+}

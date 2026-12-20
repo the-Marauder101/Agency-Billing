@@ -1,0 +1,185 @@
+-- Agency billing schema. Run once in Supabase -> SQL Editor.
+-- All money is stored in paise (integer). ₹1,000.00 = 100000.
+
+create extension if not exists pgcrypto;
+
+-- One row: your agency's details, printed on every invoice.
+create table if not exists agency_settings (
+  id int primary key default 1 check (id = 1),
+  legal_name text not null default 'Your Agency Pvt Ltd',
+  gstin text,                       -- leave empty if not GST-registered
+  pan text,
+  state_code text not null default '33',  -- 33 = Tamil Nadu
+  address text,
+  email text,
+  phone text,
+  invoice_prefix text not null default 'INV',
+  default_sac text not null default '998361',
+  gst_rate numeric not null default 18,
+  payment_terms_days int not null default 7,
+  bank_details text,                -- optional, printed for NEFT payers
+  upi_id text,                      -- optional, e.g. youragency@hdfcbank: invoices show a UPI QR
+  upi_payee_name text,
+  updated_at timestamptz default now()
+);
+insert into agency_settings (id) values (1) on conflict do nothing;
+
+create table if not exists clients (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,               -- contact person
+  company text,
+  email text not null,
+  phone text,                       -- +91XXXXXXXXXX, used for Razorpay SMS
+  gstin text,
+  state_code text not null default '33',
+  address text,
+  -- Razorpay Smart Collect: the client's own bank account + UPI ID for paying you
+  razorpay_customer_id text,
+  va_id text unique,
+  va_account_number text,
+  va_ifsc text,
+  va_bank_name text,
+  va_vpa text,
+  created_at timestamptz default now()
+);
+
+create table if not exists proposals (
+  id uuid primary key default gen_random_uuid(),
+  client_id uuid not null references clients(id) on delete restrict,
+  token text not null unique default encode(gen_random_bytes(18), 'hex'),
+  title text not null,
+  scope text,
+  terms text,
+  status text not null default 'draft' check (status in ('draft','sent','accepted','declined')),
+  sent_at timestamptz,
+  accepted_at timestamptz,
+  accepted_name text,
+  accepted_ip text,
+  accepted_user_agent text,
+  created_at timestamptz default now()
+);
+
+-- Each line is either a monthly retainer or a one-off milestone.
+create table if not exists proposal_items (
+  id uuid primary key default gen_random_uuid(),
+  proposal_id uuid not null references proposals(id) on delete cascade,
+  kind text not null check (kind in ('retainer','milestone')),
+  description text not null,
+  amount_paise bigint not null check (amount_paise > 0),  -- before GST
+  sac_code text,
+  months int,                        -- retainer: number of monthly charges
+  due_on_accept boolean default false, -- milestone: bill as soon as accepted
+  due_date date,                     -- milestone: bill on this date
+  billed boolean default false,      -- milestone already invoiced
+  position int default 0
+);
+
+create table if not exists subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  client_id uuid not null references clients(id),
+  proposal_item_id uuid references proposal_items(id),
+  razorpay_plan_id text,
+  razorpay_subscription_id text unique,
+  short_url text,                    -- link the client opens to set up autopay
+  status text not null default 'created',
+  base_paise bigint not null,        -- per month before GST
+  created_at timestamptz default now()
+);
+
+create table if not exists invoices (
+  id uuid primary key default gen_random_uuid(),
+  number text unique,                -- e.g. INV/26-27/0001
+  token text not null unique default encode(gen_random_bytes(18), 'hex'),
+  client_id uuid not null references clients(id),
+  proposal_item_id uuid references proposal_items(id),
+  subscription_id uuid references subscriptions(id),
+  period_label text,                 -- e.g. "Dec 2026" for retainers
+  issue_date date not null default (now() at time zone 'Asia/Kolkata')::date,
+  due_date date,
+  place_of_supply text,
+  subtotal_paise bigint not null,
+  cgst_paise bigint not null default 0,
+  sgst_paise bigint not null default 0,
+  igst_paise bigint not null default 0,
+  total_paise bigint not null,
+  status text not null default 'issued' check (status in ('issued','paid','overdue','cancelled')),
+  razorpay_payment_link_id text unique,
+  payment_link_url text,
+  razorpay_payment_id text unique,
+  payment_method text,               -- razorpay | upi | neft | imps | rtgs | cheque | cash | other
+  payment_reference text unique,     -- UTR / cheque no. for payments outside Razorpay
+  paid_at timestamptz,
+  reminders_sent int not null default 0,
+  last_reminder_at timestamptz,
+  created_at timestamptz default now()
+);
+
+create table if not exists invoice_lines (
+  id uuid primary key default gen_random_uuid(),
+  invoice_id uuid not null references invoices(id) on delete cascade,
+  description text not null,
+  sac_code text,
+  amount_paise bigint not null
+);
+
+-- Money that arrived (Smart Collect) but couldn't be matched to one invoice. Applied on /reconcile.
+create table if not exists unmatched_credits (
+  id uuid primary key default gen_random_uuid(),
+  client_id uuid references clients(id),
+  razorpay_payment_id text unique,
+  amount_paise bigint not null,
+  method text,
+  reference text,
+  payer text,
+  received_at timestamptz not null default now(),
+  applied_invoice_id uuid references invoices(id),
+  created_at timestamptz default now()
+);
+
+-- Webhook de-duplication + audit trail.
+create table if not exists webhook_events (
+  id text primary key,               -- x-razorpay-event-id
+  event text not null,
+  payload jsonb not null,
+  received_at timestamptz default now()
+);
+
+-- Gap-free invoice numbering per Indian financial year (Apr–Mar),
+-- as GST rules require. Returns e.g. 'INV/26-27/0007'.
+create table if not exists invoice_counters (
+  fy text primary key,
+  last_seq int not null default 0
+);
+
+create or replace function next_invoice_number(p_date date default (now() at time zone 'Asia/Kolkata')::date)
+returns text language plpgsql as $$
+declare
+  y int := extract(year from p_date);
+  fy text;
+  seq int;
+  prefix text;
+begin
+  if extract(month from p_date) < 4 then y := y - 1; end if;
+  fy := lpad((y % 100)::text, 2, '0') || '-' || lpad(((y + 1) % 100)::text, 2, '0');
+  insert into invoice_counters (fy, last_seq) values (fy, 1)
+    on conflict (fy) do update set last_seq = invoice_counters.last_seq + 1
+    returning last_seq into seq;
+  select invoice_prefix into prefix from agency_settings where id = 1;
+  return prefix || '/' || fy || '/' || lpad(seq::text, 4, '0');
+end $$;
+
+create index if not exists invoices_status_idx on invoices (status, due_date);
+create index if not exists proposal_items_due_idx on proposal_items (kind, billed, due_date);
+
+-- Lock everything down: the app talks to the DB only with the service-role key
+-- from the server, so no browser access is needed.
+alter table agency_settings enable row level security;
+alter table clients enable row level security;
+alter table proposals enable row level security;
+alter table proposal_items enable row level security;
+alter table subscriptions enable row level security;
+alter table invoices enable row level security;
+alter table invoice_lines enable row level security;
+alter table webhook_events enable row level security;
+alter table invoice_counters enable row level security;
+alter table unmatched_credits enable row level security;

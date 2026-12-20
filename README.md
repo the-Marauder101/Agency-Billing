@@ -1,0 +1,85 @@
+# Agency Billing – an Ignition-style payment autopilot for Indian agencies
+
+Proposal → client accepts online → billing runs on its own.
+
+| Step | What happens automatically |
+|---|---|
+| You create a proposal | Scope, terms, monthly retainers and one-off milestones |
+| Client opens the link and accepts | Name + tick box, timestamp, IP and browser recorded as e-acceptance |
+| Milestone "on acceptance" | GST invoice numbered (INV/26-27/0001), Razorpay payment link created, emailed |
+| Milestone "on a date" | Daily job issues the invoice on that date |
+| Monthly retainer | Razorpay subscription created; client approves UPI Autopay / card / e-mandate once; charged every month |
+| Every retainer charge | Paid GST tax invoice created and emailed as a receipt |
+| Payment link paid | Invoice marked paid via webhook, receipt emailed |
+| Unpaid invoices | Reminders 2 days before due, then 1, 7 and 14 days late; status → overdue; you're alerted after the last one |
+| Failed / cancelled autopay | You get an email alert |
+| Client pays by UPI QR / bank transfer | Every invoice shows a UPI QR and bank details. Upload your bank statement CSV on **Reconcile** to match and mark them paid, or use **Mark paid** with the UTR |
+| Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
+
+Stack: Next.js 15 (App Router) on Vercel · Supabase Postgres · Razorpay · Resend (email).
+
+> Why not Stripe? Stripe is invite-only for Indian businesses since May 2024, so this uses Razorpay.
+
+---
+
+## 1. Supabase (5 min)
+1. Create a project at supabase.com (region: Mumbai).
+2. SQL Editor → paste `supabase/schema.sql` → Run.
+3. Project Settings → API → copy the **URL** and the **service_role** key.
+
+## 2. Razorpay (KYC can take a few days – start now)
+1. Sign up at razorpay.com and complete KYC (PAN, GST, bank account, website/business proof).
+2. Ask Razorpay support to enable **Subscriptions** and **Payment Links** on your account if they aren't already.
+3. Switch to **Test mode** first. Account & Settings → API Keys → generate `rzp_test_…` keys.
+4. Webhooks (after you deploy, step 4): URL `https://YOUR-APP.vercel.app/api/webhooks/razorpay`, set a secret, and tick:
+   `payment_link.paid`, `subscription.activated`, `subscription.charged`, `subscription.pending`,
+   `subscription.halted`, `subscription.cancelled`, `subscription.completed`
+   (+ `virtual_account.credited` if you use Smart Collect).
+
+### Bank transfer & UPI without payment links
+- **Free, works today:** Settings → add your business **UPI ID** (and bank details). Every unpaid invoice then shows a UPI QR with the amount and invoice number pre-filled. This money goes straight to your bank, not through Razorpay, so record it: **Reconcile** → upload the bank statement CSV → tick the suggested matches. Or **Invoices → Mark paid** with method + UTR.
+- **Razorpay Smart Collect (auto-matching):** ask Razorpay support to enable *Smart Collect 2.0* (customer identifiers with bank account + VPA). Then set `RAZORPAY_SMART_COLLECT=on`, tick the `virtual_account.credited` webhook event, and on **Clients** press **Create** (new clients get one automatically when they accept a proposal). Payments into a client's account mark their oldest open invoice of exactly that amount paid; anything else (part-payment, TDS, several invoices at once) waits on **Reconcile** for you to apply. Razorpay charges a per-transaction fee for these; check your pricing.
+- Existing database? Run `supabase/migrations/002_bank_upi.sql` once in the SQL Editor.
+
+## 3. Resend (email)
+Sign up at resend.com, add and verify your domain (DNS records), create an API key.
+Until it's set up, emails are skipped and logged instead – everything else still works.
+
+## 4. Deploy to Vercel
+```bash
+npm install
+cp .env.example .env.local   # fill in every value
+npm run dev                  # http://localhost:3000
+```
+Push to GitHub → import into Vercel → add the same env vars → deploy.
+`vercel.json` schedules the daily billing job at 09:00 IST.
+
+## 5. First run (in test mode)
+1. Log in with `ADMIN_PASSWORD` → **Settings**: legal name, GSTIN, state, address, billing email.
+2. **Clients** → add yourself as a test client (use your own email).
+3. **Proposals → New**: one ₹1,000/month retainer (2 months) + one ₹500 milestone "on acceptance". Save → **Email proposal**.
+4. Open the email, accept. You should get an invoice email and an autopay email.
+5. Pay both with Razorpay's test UPI/cards. Check **Invoices**: both paid, a retainer invoice created.
+6. Trigger reminders manually: `curl -H "Authorization: Bearer $CRON_SECRET" https://YOUR-APP/api/cron/billing`
+
+When it all works: swap to live Razorpay keys + a new live webhook secret, and redeploy.
+
+---
+
+## Things to confirm with your CA
+- **SAC code**: default is `998361` (advertising services) – change per service in Settings or per line item.
+- **GST rate**: 18% default. Same state → CGST+SGST, other state → IGST. Leave GSTIN blank if unregistered.
+- **Invoice numbers** are sequential per financial year and never reused, as GST requires.
+
+## Known gaps (good next tasks for Claude Code)
+- **TDS**: many business clients deduct TDS (e.g. 2% or 10%) and pay less than the invoice. Today, have them pay by NEFT and use **Mark paid**. Next: a "TDS %" field per client that lowers the payment-link amount and records the deduction.
+- **Credit notes / cancelling an issued invoice** (GST needs a credit note, not deletion).
+- **International clients** (export of services under LUT, USD invoices).
+- **Autopay limits**: RBI caps automatic debits that don't need the client's extra approval. For large retainers, check Razorpay's current UPI/card limits or use bank e-mandate.
+- Tally / Zoho Books export, WhatsApp reminders, multiple team logins, PDF attachments in email.
+- Accounting reconciliation against your bank: Razorpay settles to your bank account; download the settlement report from Razorpay, or add RazorpayX later.
+
+## Security notes
+- The Supabase service-role key and Razorpay secret live only in server env vars.
+- Webhooks are verified with HMAC and de-duplicated; cron is protected by `CRON_SECRET`.
+- Every admin server action re-checks the login cookie.

@@ -1,0 +1,30 @@
+# Notes for Claude Code
+
+Single-agency billing app for an Indian marketing agency (Ignition-style). See README.md for the product flow.
+
+## Architecture
+- Next.js 15 App Router, TypeScript, no UI library (plain CSS in app/globals.css).
+- Supabase used **only server-side** with the service-role key (`lib/db.ts`). RLS is on with no policies, so the browser can't touch the DB.
+- Razorpay via raw REST (`lib/razorpay.ts`), no SDK. All money is integer **paise**.
+- Business logic lives in `lib/billing.ts` (accept proposal, issue milestone, start retainer, webhook handlers, daily job).
+- Admin mutations are server actions in `lib/actions.ts`; every one calls `requireAdmin()` first – keep it that way, because server actions can be POSTed from public pages.
+- Auth: single admin password → HMAC cookie (`lib/auth.ts`, `middleware.ts`). Public routes are listed in `middleware.ts`.
+- Public pages: `/p/[token]` proposal, `/i/[token]` invoice (print to PDF).
+
+## Invariants
+- Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY). Never delete an invoice.
+- Milestones are billed exactly once: `issueMilestone` claims the row with `billed=false → true` before creating the invoice.
+- Retainer invoices are created on `subscription.charged`, deduped by `razorpay_payment_id`.
+- Webhooks are deduped by `x-razorpay-event-id` in `webhook_events`; on failure the row is deleted so Razorpay retries.
+- Dates are India time (`todayIST()`).
+- Every payment outside a payment link (manual, statement CSV, Smart Collect) goes through `recordOfflinePayment` in `lib/billing.ts`: it refuses an already-paid invoice and a UTR (`payment_reference`, unique) already used.
+- Smart Collect is behind `RAZORPAY_SMART_COLLECT=on`; unmatched credits go to `unmatched_credits` and are applied on `/reconcile`.
+- Schema changes: edit `supabase/schema.sql` **and** add a file in `supabase/migrations/`.
+
+## Commands
+- `npm run dev`, `npm run build`, `npm run typecheck`
+- Run the daily job locally: `curl -H "Authorization: Bearer $CRON_SECRET" localhost:3000/api/cron/billing`
+- Test webhooks locally with a tunnel (e.g. `npx ngrok http 3000`) and point a Razorpay test webhook at it.
+
+## Backlog
+See "Known gaps" in README.md (TDS, credit notes, export invoices, Tally export, WhatsApp reminders).

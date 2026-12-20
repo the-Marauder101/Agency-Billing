@@ -1,0 +1,54 @@
+import "server-only";
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
+
+let client: SupabaseClient | null = null;
+
+/** Server-side Supabase client with the service-role key. Never import in client components. */
+export function db(): SupabaseClient {
+  if (!client) {
+    const url = process.env.SUPABASE_URL;
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !key) throw new Error("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set");
+    client = createClient(url, key, { auth: { persistSession: false } });
+  }
+  return client;
+}
+
+/** Throws on a Supabase error so callers can't silently ignore it. */
+export function must<T>(res: { data: T | null; error: { message: string } | null }, what: string): T {
+  if (res.error) throw new Error(`${what}: ${res.error.message}`);
+  if (res.data === null) throw new Error(`${what}: not found`);
+  return res.data;
+}
+
+export type Agency = {
+  legal_name: string; gstin: string | null; pan: string | null; state_code: string;
+  address: string | null; email: string | null; phone: string | null; invoice_prefix: string;
+  default_sac: string; gst_rate: number; payment_terms_days: number; bank_details: string | null;
+  upi_id: string | null; upi_payee_name: string | null;
+};
+export type Client = {
+  id: string; name: string; company: string | null; email: string; phone: string | null;
+  gstin: string | null; state_code: string; address: string | null;
+  razorpay_customer_id: string | null; va_id: string | null; va_account_number: string | null;
+  va_ifsc: string | null; va_bank_name: string | null; va_vpa: string | null;
+};
+export type ProposalItem = {
+  id: string; proposal_id: string; kind: "retainer" | "milestone"; description: string;
+  amount_paise: number; sac_code: string | null; months: number | null;
+  due_on_accept: boolean; due_date: string | null; billed: boolean; position: number;
+};
+export type Invoice = {
+  id: string; number: string; token: string; client_id: string; proposal_item_id: string | null;
+  subscription_id: string | null; period_label: string | null; issue_date: string; due_date: string | null;
+  place_of_supply: string | null; subtotal_paise: number; cgst_paise: number; sgst_paise: number;
+  igst_paise: number; total_paise: number; status: "issued" | "paid" | "overdue" | "cancelled";
+  razorpay_payment_link_id: string | null; payment_link_url: string | null;
+  razorpay_payment_id: string | null; payment_method: string | null;
+  payment_reference: string | null; paid_at: string | null; reminders_sent: number;
+  last_reminder_at: string | null; created_at: string;
+};
+
+export async function getAgency(): Promise<Agency> {
+  return must(await db().from("agency_settings").select("*").eq("id", 1).single(), "agency settings");
+}
