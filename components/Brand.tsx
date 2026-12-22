@@ -1,12 +1,13 @@
-import icon from "./brand-icon.svg";
+import wordmark from "./vbog-wordmark.png";
+import icon from "./vbog-icon.png";
 
-/** The wordmark and tab icon from v-bog.com, for the admin side only. Client-facing pages carry the agency's own name. */
+/** VBOG wordmark and tab icon, for the admin side only. Client-facing pages carry the agency's own name. */
 export default function Brand() {
   return (
     <div className="brand">
-      <link rel="icon" type="image/svg+xml" href={icon.src} />
-      <link rel="stylesheet" href="https://api.fontshare.com/css?f[]=satoshi@900&display=swap" precedence="default" />
-      <span className="wordmark">Depesh<br />Vyas.</span>
+      <link rel="icon" type="image/png" href={icon.src} />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={wordmark.src} width={119} height={30} alt="VBOG" />
       <span>Agency Billing</span>
     </div>
   );
