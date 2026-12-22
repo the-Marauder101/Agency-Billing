@@ -1,5 +1,6 @@
 "use client";
 import { useActionState } from "react";
+import { plural } from "@/lib/money";
 import { previewStatement, confirmMatches, type ReconcileState } from "@/lib/actions";
 
 const inr = (p: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(p / 100);
@@ -53,7 +54,7 @@ export default function StatementMatcher() {
             </table>
           )}
           <p className="muted" style={{ fontSize: 13 }}>
-            {preview.unmatched ?? 0} other credit(s) didn&apos;t match an open invoice
+            {plural(preview.unmatched ?? 0, "other credit")} didn&apos;t match an open invoice
             {preview.skipped ? `, ${preview.skipped} were already recorded` : ""}. Use Mark paid on the Invoices page for those.
           </p>
           {!!preview.suggestions.length && (

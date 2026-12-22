@@ -11,6 +11,7 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Auth: single admin password → HMAC cookie (`lib/auth.ts`, `middleware.ts`). Public routes are listed in `middleware.ts`.
 - Public pages: `/p/[token]` proposal, `/i/[token]` invoice (print to PDF), `/pm/[token]` save a payment method.
 - UI: `components/Shell.tsx` (sidebar, `PageHeader`, `Pill`, `Flash`) + tokens/components in `app/globals.css`.
+- Look: VBOG branding (`components/Brand.tsx`, `.app, .auth` overrides in `globals.css`) is for the admin side only. Client-facing pages carry the agency's own name and the neutral style.
 
 ## Invariants
 - Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY), assigned when an invoice is issued. Never delete an issued invoice; drafts (`status='draft'`, no number) are editable and deletable.

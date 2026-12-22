@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db, must, getAgency, type Client, type Invoice } from "./db";
 import { SESSION_COOKIE, expectedSessionToken, safeEqual } from "./auth";
-import { toPaise, balanceOf } from "./money";
+import { toPaise, balanceOf, plural } from "./money";
 import { clientState } from "./gst";
 import { sendEmail, templates } from "./email";
 import {
@@ -176,7 +176,7 @@ export async function confirmMatches(_prev: ReconcileState, f: FormData): Promis
   }
   revalidatePath("/invoices");
   revalidatePath("/");
-  return { done: `${n} invoice(s) marked paid.` + (failed.length ? ` Skipped ${failed.length} already paid or already-used reference(s).` : "") };
+  return { done: `${plural(n, "invoice")} marked paid.` + (failed.length ? ` Skipped ${failed.length}: already paid, or the reference is already used.` : "") };
 }
 
 /** Apply a Smart Collect credit that didn't auto-match to a chosen invoice. */
@@ -277,7 +277,7 @@ export async function draftThisMonthAction() {
   const { created, skipped } = await draftThisMonth();
   revalidatePath("/invoices");
   redirect("/invoices?status=draft&" + (skipped.length ? "error=" + encodeURIComponent(`Skipped: ${skipped.join("; ")}`) + "&" : "")
-    + "msg=" + encodeURIComponent(created ? `${created} draft invoice(s) created for this month. Review and issue them.` : "Nothing new to bill this month."));
+    + "msg=" + encodeURIComponent(created ? `${plural(created, "draft invoice")} created for this month. Review and issue them.` : "Nothing new to bill this month."));
 }
 
 // ---------- Services & clients ----------

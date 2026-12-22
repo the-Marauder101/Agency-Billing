@@ -37,7 +37,7 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
 
   return (
     <Shell>
-      <PageHeader title="Clients" sub={<>Recurring revenue about <b className="num">{inr(Math.round(mrr))}</b>/month before GST, from active services.</>}
+      <PageHeader title="Clients" sub={<><span className="num">{inr(Math.round(mrr))}</span> a month before GST</>}
         actions={<Link className="btn" href="/clients?add=1#add">Add client</Link>} />
       <div className="tabs">
         {[["active", "Active"], ["inactive", "Inactive"], ["all", "All"]].map(([v, l]) => <Link key={v} href={`/clients?show=${v}`} className={show === v ? "on" : ""}>{l}<span className="count">{n(v)}</span></Link>)}

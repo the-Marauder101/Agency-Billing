@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill } from "@/components/Shell";
 import { db, getAgency } from "@/lib/db";
-import { inr, fmtDate, todayIST, balanceOf } from "@/lib/money";
+import { inr, fmtDate, todayIST, balanceOf, plural } from "@/lib/money";
 import { draftThisMonthAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -38,11 +38,11 @@ export default async function Dashboard() {
       {setupNeeded && <p className="notice">Finish setup: add your legal name, GSTIN, state and UPI ID in <Link href="/settings">Settings</Link>. GST is only added to invoices once your GSTIN is set.</p>}
 
       <div className="stats">
-        <div className="stat"><small>Outstanding</small><b className="num">{inr(owed(openRows))}</b><div className="hint">{openRows.length} unpaid invoice(s)</div></div>
-        <div className={`stat${overdue.length ? " bad" : ""}`}><small>Overdue</small><b className="num">{inr(owed(overdue))}</b><div className="hint">{overdue.length} invoice(s)</div></div>
+        <div className="stat"><small>Outstanding</small><b className="num">{inr(owed(openRows))}</b><div className="hint">{plural(openRows.length, "unpaid invoice")}</div></div>
+        <div className={`stat${overdue.length ? " bad" : ""}`}><small>Overdue</small><b className="num">{inr(owed(overdue))}</b><div className="hint">{plural(overdue.length, "invoice")}</div></div>
         <div className="stat ok"><small>Collected this month</small><b className="num">{inr(collected)}</b></div>
         <div className="stat"><small>Recurring revenue</small><b className="num">{inr(Math.round(mrr))}</b><div className="hint">per month, before GST</div></div>
-        <div className="stat"><small>Drafts to review</small><b className="num">{inr(sum(drafts.data))}</b><div className="hint"><Link href="/invoices?status=draft">{drafts.data?.length ?? 0} draft(s)</Link></div></div>
+        <div className="stat"><small>Drafts to review</small><b className="num">{inr(sum(drafts.data))}</b><div className="hint"><Link href="/invoices?status=draft">{plural(drafts.data?.length ?? 0, "draft")}</Link></div></div>
       </div>
 
       <div className="grid-2">

@@ -37,7 +37,7 @@ export default async function Services({ searchParams }: { searchParams: Promise
 
   return (
     <Shell>
-      <PageHeader title="Services" sub="What you sell. Set a default price here and override it per client." />
+      <PageHeader title="Services" sub="Default prices. Each client can have their own." />
       <Flash msg={msg} />
       <div className="split">
         <div className="card flush">

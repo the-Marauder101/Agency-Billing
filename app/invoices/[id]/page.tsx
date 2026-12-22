@@ -2,7 +2,7 @@ import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import LinesEditor from "@/components/LinesEditor";
 import { db, type Invoice, type Client, type InvoicePayment } from "@/lib/db";
-import { inr, fmtDate, balanceOf, lineQty } from "@/lib/money";
+import { inr, fmtDate, balanceOf, lineQty, plural } from "@/lib/money";
 import { EXPORT_STATE } from "@/lib/gst";
 import { editorData } from "@/lib/invoice-ui";
 import { saveDraftAction, deleteDraftAction, markInvoicePaidManually, scheduleAutochargeAction, retryPaymentLink } from "@/lib/actions";
@@ -98,7 +98,7 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
               {inv.payment_link_url ? <p style={{ margin: 0 }}>Pay link: <a href={inv.payment_link_url} target="_blank">{inv.payment_link_url}</a></p>
                 : inv.place_of_supply === EXPORT_STATE ? <p className="muted" style={{ margin: 0 }}>Client outside India: no Razorpay link. Put your transfer details (e.g. Payoneer) in the invoice note.</p>
                 : <form action={retryPaymentLink}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">Create pay link</button></form>}
-              {inv.reminders_sent > 0 && <p className="muted" style={{ margin: 0 }}>{inv.reminders_sent} reminder(s) sent</p>}
+              {inv.reminders_sent > 0 && <p className="muted" style={{ margin: 0 }}>{plural(inv.reminders_sent, "reminder")} sent</p>}
               {open && inv.autocharge_status !== "scheduled" && inv.autocharge_status !== "processing" && (
                 <form action={scheduleAutochargeAction}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">Charge saved method</button></form>
               )}

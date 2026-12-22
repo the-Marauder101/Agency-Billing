@@ -11,7 +11,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const { saved } = await searchParams;
   return (
     <Shell>
-      <PageHeader title="Settings" sub="Your agency's details print on every invoice." />
+      <PageHeader title="Settings" />
       <form action={saveSettings} className="card">
         <h3>Agency details</h3>
         {saved && <p className="success">Saved.</p>}

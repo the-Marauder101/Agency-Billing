@@ -2,7 +2,7 @@ import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import { db, type Client, type Invoice, type Mandate, type Service, type ClientService } from "@/lib/db";
 import { STATES } from "@/lib/gst";
-import { inr, fmtDate, balanceOf } from "@/lib/money";
+import { inr, fmtDate, balanceOf, plural } from "@/lib/money";
 import { mandateLabel, mandateUrl } from "@/lib/billing";
 import { requestPaymentMethodAction, updateClientAction, saveClientService } from "@/lib/actions";
 
@@ -64,7 +64,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
       {!client.email && <p className="notice">Add {client.name}&apos;s email below so proposals, invoices and reminders can be sent. Until then nothing is emailed to them.</p>}
 
       <div className="stats">
-        <div className="stat"><small>Outstanding</small><b className="num">{inr(outstanding)}</b><div className="hint">{open.length} unpaid invoice(s)</div></div>
+        <div className="stat"><small>Outstanding</small><b className="num">{inr(outstanding)}</b><div className="hint">{plural(open.length, "unpaid invoice")}</div></div>
         <div className={`stat${overdue ? " bad" : ""}`}><small>Overdue</small><b className="num">{inr(overdue)}</b></div>
         <div className="stat ok"><small>Paid to date</small><b className="num">{inr(paidTotal)}</b></div>
         <div className="stat"><small>Drafts</small><b>{drafts}</b><div className="hint">{drafts ? <Link href="/invoices?status=draft">Review drafts</Link> : "none"}</div></div>

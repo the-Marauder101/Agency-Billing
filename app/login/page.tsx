@@ -1,11 +1,12 @@
+import Brand from "@/components/Brand";
+
 export default async function Login({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const { error } = await searchParams;
   return (
     <div className="auth">
       <div className="card">
-        <div className="brand" style={{ color: "var(--ink)", padding: "0 0 18px" }}><span className="brand-mark">₹</span>Agency Billing</div>
-        <h2>Welcome back</h2>
-        <p className="muted" style={{ marginTop: 0 }}>Sign in to manage clients, proposals and invoices.</p>
+        <Brand />
+        <h2>Sign in</h2>
         {error && <p className="error">That password didn&apos;t match.</p>}
         <form action="/api/login" method="post">
           <label>Password</label>

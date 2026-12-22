@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill } from "@/components/Shell";
 import { db } from "@/lib/db";
-import { fmtDate } from "@/lib/money";
+import { fmtDate, plural } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,7 @@ export default async function Proposals() {
   const { data } = await db().from("proposals").select("*, clients(name, company)").order("created_at", { ascending: false });
   return (
     <Shell>
-      <PageHeader title="Proposals" sub="Clients review and accept online. Billing starts automatically on acceptance."
+      <PageHeader title="Proposals" sub="Billing starts when a client accepts."
         actions={<Link className="btn" href="/proposals/new">New proposal</Link>} />
       <div className="card flush">
         <table>
@@ -20,7 +20,7 @@ export default async function Proposals() {
                 <td><Link href={`/proposals/${p.id}`}><b>{p.title}</b></Link></td>
                 <td>{p.clients?.company || p.clients?.name}</td>
                 <td>{fmtDate(p.created_at)}</td>
-                <td><Pill s={p.status} />{p.status === "sent" && p.reminders_sent > 0 && <div className="muted">{p.reminders_sent} reminder(s)</div>}</td>
+                <td><Pill s={p.status} />{p.status === "sent" && p.reminders_sent > 0 && <div className="muted">{plural(p.reminders_sent, "reminder")}</div>}</td>
               </tr>
             ))}
             {!data?.length && <tr><td colSpan={4} className="empty">No proposals yet. <Link href="/proposals/new">Create your first one</Link>.</td></tr>}

@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import Nav from "./Nav";
+import Brand from "./Brand";
 
 /** Admin page frame: sidebar navigation + content column. */
 export default function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="app">
       <aside className="sidebar noprint">
-        <div className="brand"><span className="brand-mark">₹</span>Agency Billing</div>
+        <Brand />
         <Nav />
         <div className="sidebar-foot">
           <form action="/api/logout" method="post"><button className="sm">Log out</button></form>

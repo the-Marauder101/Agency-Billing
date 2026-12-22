@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import { db } from "@/lib/db";
-import { inr, fmtDate, balanceOf } from "@/lib/money";
+import { inr, fmtDate, balanceOf, plural } from "@/lib/money";
 import { draftThisMonthAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
 
   return (
     <Shell>
-      <PageHeader title="Invoices" sub="Drafts are editable and unnumbered. Issued invoices are numbered per financial year."
+      <PageHeader title="Invoices"
         actions={<>
           <form action={draftThisMonthAction}><button className="secondary" title="Creates draft invoices for every active client service due this month">Draft this month&apos;s bills</button></form>
           <Link className="btn secondary" href="/reconcile">Match bank statement</Link>
@@ -43,13 +43,13 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
                 <td><Pill s={i.status} />
                   {i.status === "paid" && i.payment_method && <div className="muted">{i.payment_method.replace(/_/g, " ").toUpperCase()}{i.payment_reference ? ` · ${i.payment_reference}` : ""}</div>}
                   {i.status !== "paid" && i.autocharge_status && <div className="muted">auto-charge {i.autocharge_status}</div>}
-                  {i.status !== "paid" && i.reminders_sent > 0 && <div className="muted">{i.reminders_sent} reminder(s)</div>}
+                  {i.status !== "paid" && i.reminders_sent > 0 && <div className="muted">{plural(i.reminders_sent, "reminder")}</div>}
                 </td>
               </tr>
             ))}
             {!rows.length && <tr><td colSpan={6} className="empty">{status === "draft" ? "No drafts. Use “Draft this month’s bills” or New invoice." : "No invoices here yet."}</td></tr>}
           </tbody>
-          {rows.length > 0 && <tfoot><tr><td colSpan={4} className="r muted">{rows.length} invoice(s)</td><td className="r num"><b>{inr(total)}</b></td><td></td></tr></tfoot>}
+          {rows.length > 0 && <tfoot><tr><td colSpan={4} className="r muted">{plural(rows.length, "invoice")}</td><td className="r num"><b>{inr(total)}</b></td><td></td></tr></tfoot>}
         </table>
       </div>
     </Shell>

@@ -41,3 +41,6 @@ export function lineQty(l: { amount_paise: number; quantity?: number }): string 
   const q = Number(l.quantity ?? 1);
   return q === 1 ? "" : `${q} × ${inr(l.amount_paise / q)}`;
 }
+
+/** "1 invoice", "3 invoices". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
