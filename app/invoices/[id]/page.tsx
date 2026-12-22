@@ -1,20 +1,21 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import LinesEditor from "@/components/LinesEditor";
-import { db, type Invoice, type Client } from "@/lib/db";
-import { inr, fmtDate } from "@/lib/money";
+import { db, type Invoice, type Client, type InvoicePayment } from "@/lib/db";
+import { inr, fmtDate, balanceOf, lineQty } from "@/lib/money";
+import { EXPORT_STATE } from "@/lib/gst";
 import { editorData } from "@/lib/invoice-ui";
 import { saveDraftAction, deleteDraftAction, markInvoicePaidManually, scheduleAutochargeAction, retryPaymentLink } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
 
-type Row = Invoice & { clients: Client; invoice_lines: { description: string; sac_code: string | null; amount_paise: number; service_id: string | null; position: number }[] };
+type Row = Invoice & { clients: Client; invoice_payments: InvoicePayment[]; invoice_lines: { description: string; sac_code: string | null; amount_paise: number; quantity: number; service_id: string | null; position: number }[] };
 
 /** A draft is edited here; an issued invoice shows its status and actions. */
 export default async function InvoicePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; error?: string }> }) {
   const { id } = await params;
   const { msg, error } = await searchParams;
-  const { data } = await db().from("invoices").select("*, clients(*), invoice_lines(*)").eq("id", id).maybeSingle();
+  const { data } = await db().from("invoices").select("*, clients(*), invoice_lines(*), invoice_payments(*)").eq("id", id).maybeSingle();
   if (!data) return <Shell><PageHeader title="Invoice not found" /></Shell>;
   const inv = data as Row;
   const lines = [...inv.invoice_lines].sort((a, b) => a.position - b.position);
@@ -40,7 +41,7 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
           <div className="card">
             <h3>Lines</h3>
             <LinesEditor services={d.services} gstRate={d.gstRate}
-              initial={lines.map((l) => ({ description: l.description, amount: String(l.amount_paise / 100), sac_code: l.sac_code ?? "", service_id: l.service_id ?? "" }))} />
+              initial={lines.map((l) => ({ description: l.description, quantity: String(Number(l.quantity)), amount: String(l.amount_paise / 100 / Number(l.quantity)), sac_code: l.sac_code ?? "", service_id: l.service_id ?? "" }))} />
             <label>Note on invoice</label><textarea name="notes" rows={2} defaultValue={inv.notes ?? ""} />
           </div>
           <div className="card">
@@ -62,6 +63,7 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
     );
   }
 
+  const payments = [...inv.invoice_payments].sort((a, b) => a.paid_at.localeCompare(b.paid_at));
   const open = inv.status === "issued" || inv.status === "overdue";
   return (
     <Shell>
@@ -74,22 +76,27 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
           <table>
             <thead><tr><th>Description</th><th>SAC</th><th className="r">Amount</th></tr></thead>
             <tbody>
-              {lines.map((l, i) => <tr key={i}><td>{l.description}</td><td>{l.sac_code}</td><td className="r num">{inr(l.amount_paise)}</td></tr>)}
+              {lines.map((l, i) => <tr key={i}><td>{l.description}{lineQty(l) && <div className="muted">{lineQty(l)}</div>}</td><td>{l.sac_code}</td><td className="r num">{inr(l.amount_paise)}</td></tr>)}
               <tr><td colSpan={2} className="r muted">Taxable value</td><td className="r num">{inr(inv.subtotal_paise)}</td></tr>
               {inv.cgst_paise + inv.sgst_paise > 0 && <tr><td colSpan={2} className="r muted">CGST + SGST</td><td className="r num">{inr(inv.cgst_paise + inv.sgst_paise)}</td></tr>}
               {inv.igst_paise > 0 && <tr><td colSpan={2} className="r muted">IGST</td><td className="r num">{inr(inv.igst_paise)}</td></tr>}
               <tr><td colSpan={2} className="r"><b>Total</b></td><td className="r num"><b>{inr(inv.total_paise)}</b></td></tr>
+              {open && inv.amount_paid_paise > 0 && <tr><td colSpan={2} className="r"><b>Balance due</b></td><td className="r num"><b>{inr(balanceOf(inv))}</b></td></tr>}
             </tbody>
           </table>
         </div>
         <div className="card stack">
           <h3>Payment</h3>
+          {(open || payments.length > 1) && payments.map((p) => (
+            <p key={p.id} style={{ margin: 0 }}>{inr(p.amount_paise)} <span className="muted">{p.method.replace(/_/g, " ").toUpperCase()} · {fmtDate(p.paid_at)}{p.reference ? ` · ${p.reference}` : ""}</span></p>
+          ))}
           {inv.status === "paid" ? (
             <p className="success" style={{ margin: 0 }}>Paid {fmtDate(inv.paid_at)}{inv.payment_method ? ` by ${inv.payment_method.replace(/_/g, " ").toUpperCase()}` : ""}{inv.payment_reference ? ` · ref ${inv.payment_reference}` : ""}</p>
           ) : (
             <>
               {inv.autocharge_status && <p className={inv.autocharge_status === "failed" ? "error" : "notice"} style={{ margin: 0 }}>Auto-charge {inv.autocharge_status}{inv.autocharge_status === "scheduled" ? ` for ${fmtDate(inv.autocharge_on)}` : ""}</p>}
               {inv.payment_link_url ? <p style={{ margin: 0 }}>Pay link: <a href={inv.payment_link_url} target="_blank">{inv.payment_link_url}</a></p>
+                : inv.place_of_supply === EXPORT_STATE ? <p className="muted" style={{ margin: 0 }}>Client outside India: no Razorpay link. Put your transfer details (e.g. Payoneer) in the invoice note.</p>
                 : <form action={retryPaymentLink}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">Create pay link</button></form>}
               {inv.reminders_sent > 0 && <p className="muted" style={{ margin: 0 }}>{inv.reminders_sent} reminder(s) sent</p>}
               {open && inv.autocharge_status !== "scheduled" && inv.autocharge_status !== "processing" && (
@@ -97,11 +104,13 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
               )}
               {open && (
                 <details>
-                  <summary className="btn secondary sm">Mark paid…</summary>
+                  <summary className="btn secondary sm">Record payment…</summary>
                   <form action={markInvoicePaidManually} style={{ marginTop: 8 }}>
                     <input type="hidden" name="id" value={inv.id} />
+                    <label>Amount (₹)</label><input name="amount" inputMode="decimal" defaultValue={balanceOf(inv) / 100} />
+                    <p className="help">Enter less for a part payment. If the client deducted TDS, record what arrived, then the TDS as a second entry.</p>
                     <label>Method</label>
-                    <select name="method" defaultValue="upi">{["upi", "neft", "imps", "rtgs", "cheque", "cash", "other"].map((m) => <option key={m} value={m}>{m.toUpperCase()}</option>)}</select>
+                    <select name="method" defaultValue="upi">{["upi", "neft", "imps", "rtgs", "cheque", "cash", "tds", "other"].map((m) => <option key={m} value={m}>{m === "tds" ? "TDS deducted" : m.toUpperCase()}</option>)}</select>
                     <label>UTR / reference</label><input name="reference" />
                     <label>Received on</label><input name="paid_on" type="date" />
                     <label className="check"><input type="checkbox" name="email_receipt" defaultChecked /> Email receipt</label>

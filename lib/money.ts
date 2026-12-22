@@ -32,3 +32,12 @@ export function fmtDate(iso: string | null): string {
     day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata",
   });
 }
+
+/** What is still owed on an invoice after part payments and TDS. */
+export const balanceOf = (i: { total_paise: number; amount_paid_paise: number }) => i.total_paise - i.amount_paid_paise;
+
+/** Invoice line text, with the quantity and rate when there is more than one. */
+export function lineQty(l: { amount_paise: number; quantity?: number }): string {
+  const q = Number(l.quantity ?? 1);
+  return q === 1 ? "" : `${q} × ${inr(l.amount_paise / q)}`;
+}

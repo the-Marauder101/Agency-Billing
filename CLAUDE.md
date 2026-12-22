@@ -21,6 +21,8 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Webhooks are deduped by `x-razorpay-event-id` in `webhook_events`; on failure the row is deleted so Razorpay retries.
 - Dates are India time (`todayIST()`).
 - Every payment outside a payment link (manual, statement CSV, Smart Collect) goes through `recordOfflinePayment` in `lib/billing.ts`: it refuses an already-paid invoice and a UTR (`payment_reference`, unique) already used.
+- Receipts live in `invoice_payments` (TDS is a row with method `tds`), written only by the `record_invoice_payment()` Postgres function, which locks the invoice. Anything asking a client for money uses `balanceOf(inv)`, never `total_paise`.
+- State code `96` (`EXPORT_STATE`) means a client outside India: 0% GST, no Razorpay link or UPI QR.
 - Smart Collect is behind `RAZORPAY_SMART_COLLECT=on`; unmatched credits go to `unmatched_credits` and are applied on `/reconcile`.
 - Saved payment methods (`payment_mandates`): charges go only through `scheduleAutocharge` → daily `runAutocharges`, which emails the pre-debit notice ≥24h ahead (RBI) and claims `scheduled → processing` before charging. Never charge a token directly.
 - Schema changes: edit `supabase/schema.sql` **and** add a file in `supabase/migrations/`.
@@ -31,4 +33,4 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Test webhooks locally with a tunnel (e.g. `npx ngrok http 3000`) and point a Razorpay test webhook at it.
 
 ## Backlog
-See "Known gaps" in README.md (TDS, credit notes, export invoices, Tally export, WhatsApp reminders).
+See "Known gaps" in README.md (credit notes, foreign-currency invoices, Tally export, WhatsApp reminders).

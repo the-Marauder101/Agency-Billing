@@ -1,8 +1,8 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill } from "@/components/Shell";
-import { db, type Mandate, type Client } from "@/lib/db";
+import { db, getAgency, type Mandate, type Client } from "@/lib/db";
 import { STATES } from "@/lib/gst";
-import { inr, fmtDate } from "@/lib/money";
+import { inr, fmtDate, balanceOf } from "@/lib/money";
 import { mandateLabel } from "@/lib/billing";
 import { createClientAction } from "@/lib/actions";
 
@@ -10,17 +10,18 @@ export const dynamic = "force-dynamic";
 
 export default async function Clients({ searchParams }: { searchParams: Promise<{ show?: string; add?: string }> }) {
   const { show = "active", add } = await searchParams;
-  const [{ data: clients }, { data: invs }, { data: mandates }, { data: cs }] = await Promise.all([
+  const [{ data: clients }, { data: invs }, { data: mandates }, { data: cs }, agency] = await Promise.all([
     db().from("clients").select("*").order("company"),
-    db().from("invoices").select("client_id, status, total_paise, paid_at"),
+    db().from("invoices").select("client_id, status, total_paise, amount_paid_paise, paid_at"),
     db().from("payment_mandates").select("*").order("created_at", { ascending: false }),
     db().from("client_services").select("client_id, price_paise, billing_cycle, status, services(name)").neq("status", "ended"),
+    getAgency(),
   ]);
   const stat = new Map<string, { outstanding: number; overdue: number; lastPaid: string | null }>();
   for (const i of invs ?? []) {
     const r = stat.get(i.client_id) ?? { outstanding: 0, overdue: 0, lastPaid: null };
-    if (i.status === "issued" || i.status === "overdue") r.outstanding += i.total_paise;
-    if (i.status === "overdue") r.overdue += i.total_paise;
+    if (i.status === "issued" || i.status === "overdue") r.outstanding += balanceOf(i);
+    if (i.status === "overdue") r.overdue += balanceOf(i);
     if (i.status === "paid" && i.paid_at && (!r.lastPaid || i.paid_at > r.lastPaid)) r.lastPaid = i.paid_at;
     stat.set(i.client_id, r);
   }
@@ -74,7 +75,7 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
               <div><label>Mobile (+91…)</label><input name="phone" placeholder="+919876543210" /></div>
               <div><label>GSTIN (if B2B)</label><input name="gstin" maxLength={15} /></div>
               <div><label>State (place of supply) *</label>
-                <select name="state_code" defaultValue="33">{Object.entries(STATES).map(([k, v]) => <option key={k} value={k}>{k} – {v}</option>)}</select>
+                <select name="state_code" defaultValue={agency.state_code}>{Object.entries(STATES).map(([k, v]) => <option key={k} value={k}>{k} – {v}</option>)}</select>
               </div>
             </div>
             <label>Billing address</label><textarea name="address" rows={2} />

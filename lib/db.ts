@@ -25,7 +25,7 @@ export type Agency = {
   legal_name: string; gstin: string | null; pan: string | null; state_code: string;
   address: string | null; email: string | null; phone: string | null; invoice_prefix: string;
   default_sac: string; gst_rate: number; payment_terms_days: number; bank_details: string | null;
-  upi_id: string | null; upi_payee_name: string | null;
+  upi_id: string | null; upi_payee_name: string | null; lut_number: string | null;
 };
 export type Client = {
   id: string; name: string; company: string | null; email: string | null; phone: string | null;
@@ -43,7 +43,7 @@ export type Invoice = {
   id: string; number: string | null; token: string; client_id: string; proposal_item_id: string | null;
   subscription_id: string | null; period_label: string | null; issue_date: string; due_date: string | null;
   place_of_supply: string | null; subtotal_paise: number; cgst_paise: number; sgst_paise: number;
-  igst_paise: number; total_paise: number; status: "draft" | "issued" | "paid" | "overdue" | "cancelled";
+  igst_paise: number; total_paise: number; amount_paid_paise: number; status: "draft" | "issued" | "paid" | "overdue" | "cancelled";
   client_service_id: string | null;
   razorpay_payment_link_id: string | null; payment_link_url: string | null;
   razorpay_payment_id: string | null; payment_method: string | null;
@@ -73,4 +73,5 @@ export type ClientService = {
   id: string; client_id: string; service_id: string; price_paise: number; billing_cycle: BillingCycle;
   status: "active" | "paused" | "ended"; start_date: string | null; last_billed_period: string | null; notes: string | null;
 };
-export type InvoiceLine = { id?: string; description: string; sac_code: string | null; amount_paise: number; service_id?: string | null; position?: number };
+export type InvoiceLine = { id?: string; description: string; sac_code: string | null; amount_paise: number; quantity?: number; service_id?: string | null; position?: number };
+export type InvoicePayment = { id: string; invoice_id: string; amount_paise: number; method: string; reference: string | null; paid_at: string };

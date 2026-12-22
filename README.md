@@ -14,6 +14,7 @@ Proposal → client accepts online → billing runs on its own.
 | Unpaid invoices | Reminders 2 days before due, then 1, 7 and 14 days late; status → overdue; you're alerted after the last one |
 | Failed / cancelled autopay | You get an email alert |
 | Client pays by UPI QR / bank transfer | Every invoice shows a UPI QR and bank details. Upload your bank statement CSV on **Reconcile** to match and mark them paid, or use **Mark paid** with the UTR |
+| Part payment or TDS | **Record payment** takes any amount up to the balance; the pay link is replaced with one for what is left, and the invoice closes when nothing is owed |
 | Payment method on file | Client saves a bank e-mandate or card once (on proposal acceptance, or when you click **Request payment method**); shows on the client row |
 | Standalone invoice | **Invoices → New invoice**: send a payment request (pay link) or charge the saved method |
 | Charge saved method | Client gets a pre-debit email at once; the daily job charges it 2 days later (RBI: ≥24h notice); failure → client gets a pay link, you get an alert |
@@ -81,9 +82,9 @@ When it all works: swap to live Razorpay keys + a new live webhook secret, and r
 - **Invoice numbers** are sequential per financial year and never reused, as GST requires.
 
 ## Known gaps (good next tasks for Claude Code)
-- **TDS**: many business clients deduct TDS (e.g. 2% or 10%) and pay less than the invoice. Today, have them pay by NEFT and use **Mark paid**. Next: a "TDS %" field per client that lowers the payment-link amount and records the deduction.
+- **TDS certificates**: TDS is recorded per invoice (Record payment → TDS deducted), but not matched to Form 16A / 26AS.
 - **Credit notes / cancelling an issued invoice** (GST needs a credit note, not deletion).
-- **International clients** (export of services under LUT, USD invoices).
+- **Foreign-currency invoices**: clients outside India are billed in INR at 0% GST (set their state to "Outside India (export)" and add your LUT number in Settings; confirm with your CA).
 - **Autopay limits**: RBI caps automatic debits that don't need the client's extra approval. For large retainers, check Razorpay's current UPI/card limits or use bank e-mandate.
 - Tally / Zoho Books export, WhatsApp reminders, multiple team logins, PDF attachments in email.
 - Accounting reconciliation against your bank: Razorpay settles to your bank account; download the settlement report from Razorpay, or add RazorpayX later.

@@ -1,5 +1,5 @@
 import Shell, { PageHeader } from "@/components/Shell";
-import { getAgency } from "@/lib/db";
+import { db, getAgency } from "@/lib/db";
 import { STATES } from "@/lib/gst";
 import { saveSettings } from "@/lib/actions";
 
@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 
 export default async function Settings({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
   const a = await getAgency();
+  const { data: counters } = await db().from("invoice_counters").select("last_seq").order("fy", { ascending: false }).limit(1);
   const { saved } = await searchParams;
   return (
     <Shell>
@@ -25,6 +26,8 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           <div><label>Billing email (also gets alerts)</label><input name="email" type="email" defaultValue={a.email ?? ""} /></div>
           <div><label>Phone</label><input name="phone" defaultValue={a.phone ?? ""} /></div>
           <div><label>Invoice prefix</label><input name="invoice_prefix" defaultValue={a.invoice_prefix} maxLength={5} /></div>
+          <div><label>Next invoice number</label><input name="next_number" type="number" min={1} placeholder={counters?.[0] ? `last issued: ${counters[0].last_seq}` : "1"} /><p className="help">Only to continue from invoices raised elsewhere. It can move forward, never back.</p></div>
+          <div><label>LUT number (exports)</label><input name="lut_number" defaultValue={a.lut_number ?? ""} /><p className="help">Printed on invoices to clients outside India, which carry 0% GST.</p></div>
           <div><label>Default SAC code</label><input name="default_sac" defaultValue={a.default_sac} /></div>
           <div><label>GST rate %</label><input name="gst_rate" type="number" step="0.01" defaultValue={a.gst_rate} /></div>
           <div><label>Payment terms (days)</label><input name="payment_terms_days" type="number" defaultValue={a.payment_terms_days} /></div>

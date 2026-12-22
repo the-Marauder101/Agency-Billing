@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db, must, getAgency, type Client, type Invoice } from "./db";
 import { SESSION_COOKIE, expectedSessionToken, safeEqual } from "./auth";
-import { toPaise } from "./money";
+import { toPaise, balanceOf } from "./money";
+import { clientState } from "./gst";
 import { sendEmail, templates } from "./email";
 import {
   proposalUrl, attachPaymentLink, recordOfflinePayment, ensureVirtualAccount,
@@ -30,9 +31,11 @@ export async function saveSettings(f: FormData) {
     state_code: str(f, "state_code"), address: opt(f, "address"), email: opt(f, "email"), phone: opt(f, "phone"),
     invoice_prefix: str(f, "invoice_prefix") || "INV", default_sac: str(f, "default_sac") || "998361",
     gst_rate: Number(str(f, "gst_rate") || 18), payment_terms_days: Number(str(f, "payment_terms_days") || 7),
-    bank_details: opt(f, "bank_details"), upi_id: opt(f, "upi_id"), upi_payee_name: opt(f, "upi_payee_name"),
+    bank_details: opt(f, "bank_details"), lut_number: opt(f, "lut_number"), upi_id: opt(f, "upi_id"), upi_payee_name: opt(f, "upi_payee_name"),
     updated_at: new Date().toISOString(),
   }).eq("id", 1).select("id"), "save settings");
+  const next = Number(str(f, "next_number"));
+  if (Number.isInteger(next) && next > 0) must(await db().rpc("set_next_invoice_seq", { p_next: next }), "next invoice number");
   revalidatePath("/settings");
   redirect("/settings?saved=1");
 }
@@ -42,7 +45,7 @@ export async function createClientAction(f: FormData) {
   must(await db().from("clients").insert({
     name: str(f, "name"), company: opt(f, "company"), email: opt(f, "email")?.toLowerCase() ?? null,
     phone: opt(f, "phone"), gstin: opt(f, "gstin")?.toUpperCase() ?? null,
-    state_code: str(f, "state_code"), address: opt(f, "address"),
+    state_code: clientState(opt(f, "gstin"), str(f, "state_code")), address: opt(f, "address"),
   }).select("id"), "create client");
   revalidatePath("/clients");
   redirect("/clients");
@@ -88,17 +91,25 @@ export async function sendProposal(f: FormData) {
   revalidatePath(`/proposals/${id}`);
 }
 
-/** For clients who pay by UPI / NEFT / cheque instead of the link. */
+/** Money received outside the pay link, in full or in part, or TDS the client deducted. */
 export async function markInvoicePaidManually(f: FormData) {
   await requireAdmin();
-  const ok = await recordOfflinePayment(str(f, "id"), {
+  const id = str(f, "id");
+  const inv = must(await db().from("invoices").select("*").eq("id", id).single(), "invoice") as Invoice;
+  const amount = str(f, "amount") ? toPaise(str(f, "amount")) : balanceOf(inv);
+  if (!(amount > 0) || amount > balanceOf(inv)) {
+    redirect(`/invoices/${id}?error=` + encodeURIComponent("Enter an amount above zero and no more than the balance due."));
+  }
+  const ok = await recordOfflinePayment(id, {
+    amountPaise: amount,
     method: str(f, "method") || "neft",
     reference: str(f, "reference"),
     paidAt: new Date((str(f, "paid_on") || todayIST()) + "T12:00:00+05:30").toISOString(),
   }, { emailReceipt: f.get("email_receipt") === "on" });
   revalidatePath("/invoices");
   revalidatePath("/");
-  redirect(ok ? "/invoices" : "/invoices?error=" + encodeURIComponent("Not marked: already paid, or that UTR/reference is already on another invoice."));
+  redirect(`/invoices/${id}?` + (ok ? "msg=" + encodeURIComponent(amount === balanceOf(inv) ? "Invoice paid in full." : "Part payment recorded.")
+    : "error=" + encodeURIComponent("Not recorded: already paid, or that UTR/reference is already on another invoice.")));
 }
 
 export async function retryPaymentLink(f: FormData) {
@@ -122,12 +133,12 @@ export async function createVirtualAccountAction(f: FormData) {
 export type ReconcileState = { error?: string; suggestions?: Suggestion[]; unmatched?: number; skipped?: number; done?: string };
 
 async function openInvoicesForMatching() {
-  const res = await db().from("invoices").select("id, number, total_paise, due_date, clients(name, company)")
+  const res = await db().from("invoices").select("id, number, total_paise, amount_paid_paise, due_date, clients(name, company)")
     .in("status", ["issued", "overdue"]);
   if (res.error) throw new Error(res.error.message);
   return (res.data ?? []).map((i) => {
     const c = i.clients as unknown as { name: string; company: string | null } | null;
-    return { id: i.id, number: i.number, total_paise: i.total_paise, due_date: i.due_date, client_name: `${c?.company ?? ""} ${c?.name ?? ""}`.trim() };
+    return { id: i.id, number: i.number, balance_paise: balanceOf(i), due_date: i.due_date, client_name: `${c?.company ?? ""} ${c?.name ?? ""}`.trim() };
   });
 }
 
@@ -172,12 +183,16 @@ export async function confirmMatches(_prev: ReconcileState, f: FormData): Promis
 export async function applyUnmatchedCredit(f: FormData) {
   await requireAdmin();
   const credit = must(await db().from("unmatched_credits").select("*").eq("id", str(f, "credit_id")).single(), "credit") as
-    { id: string; razorpay_payment_id: string | null; method: string | null; reference: string | null; received_at: string; applied_invoice_id: string | null };
+    { id: string; amount_paise: number; razorpay_payment_id: string | null; method: string | null; reference: string | null; received_at: string; applied_invoice_id: string | null };
   if (credit.applied_invoice_id) return;
   const invoiceId = str(f, "invoice_id");
+  const inv = must(await db().from("invoices").select("*").eq("id", invoiceId).single(), "invoice") as Invoice;
+  if (credit.amount_paise > balanceOf(inv)) {
+    redirect("/reconcile?error=" + encodeURIComponent(`That payment is more than ${inv.number} still owes. Pick another invoice.`));
+  }
   const ok = await recordOfflinePayment(invoiceId, {
     method: credit.method ?? "bank", reference: credit.reference ?? "", paidAt: credit.received_at,
-    razorpayPaymentId: credit.razorpay_payment_id ?? undefined,
+    razorpayPaymentId: credit.razorpay_payment_id ?? undefined, amountPaise: credit.amount_paise,
   });
   if (ok) await db().from("unmatched_credits").update({ applied_invoice_id: invoiceId }).eq("id", credit.id);
   revalidatePath("/reconcile");
@@ -205,15 +220,17 @@ export async function scheduleAutochargeAction(f: FormData) {
   redirect("/invoices?" + (err ? "error=" + encodeURIComponent(err) : "msg=" + encodeURIComponent("Charge scheduled and the client notified.")));
 }
 
-type LineInput = { description: string; amount: string; sac_code?: string; service_id?: string };
+type LineInput = { description: string; amount: string; quantity?: string; sac_code?: string; service_id?: string };
 
 function parseLines(f: FormData, defaultSac: string) {
   return (JSON.parse(str(f, "lines") || "[]") as LineInput[])
     .filter((l) => l.description || l.amount)
     .map((l, i) => {
-      const amount = toPaise(l.amount);
+      const quantity = Number(l.quantity || 1);
+      const amount = Math.round(toPaise(l.amount) * quantity);
+      if (!(quantity > 0)) throw new Error(`Line ${i + 1}: quantity must be above zero`);
       if (!l.description || !(amount >= 0) || Number.isNaN(amount)) throw new Error(`Line ${i + 1}: description and amount are required`);
-      return { description: l.description.trim(), amount_paise: amount, sac_code: l.sac_code || defaultSac, service_id: l.service_id || null };
+      return { description: l.description.trim(), amount_paise: amount, quantity, sac_code: l.sac_code || defaultSac, service_id: l.service_id || null };
     });
 }
 const collectOf = (f: FormData) =>
@@ -287,7 +304,7 @@ export async function updateClientAction(f: FormData) {
   const id = str(f, "id");
   must(await db().from("clients").update({
     name: str(f, "name"), company: opt(f, "company"), email: opt(f, "email")?.toLowerCase() ?? null,
-    phone: opt(f, "phone"), gstin: opt(f, "gstin")?.toUpperCase() ?? null, state_code: str(f, "state_code"),
+    phone: opt(f, "phone"), gstin: opt(f, "gstin")?.toUpperCase() ?? null, state_code: clientState(opt(f, "gstin"), str(f, "state_code")),
     address: opt(f, "address"), notes: opt(f, "notes"), status: str(f, "status") === "inactive" ? "inactive" : "active",
   }).eq("id", id).select("id"), "update client");
   revalidatePath(`/clients/${id}`);

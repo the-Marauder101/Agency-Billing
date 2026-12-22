@@ -51,11 +51,11 @@ export const templates = {
         <p><a href="${viewUrl}">View / download invoice</a></p>`),
     };
   },
-  receipt(agency: string, clientName: string, number: string, totalPaise: number, viewUrl: string) {
+  receipt(agency: string, clientName: string, number: string, totalPaise: number, viewUrl: string, balancePaise = 0) {
     return {
       subject: `Payment received – ${number}`,
       html: layout(agency, `<p>Hi ${esc(clientName)},</p>
-        <p>Thanks! We've received <b>${inr(totalPaise)}</b> against invoice <b>${esc(number)}</b>.</p>
+        <p>Thanks! We've received <b>${inr(totalPaise)}</b> against invoice <b>${esc(number)}</b>.${balancePaise > 0 ? ` The balance due is <b>${inr(balancePaise)}</b>.` : ""}</p>
         <p><a href="${viewUrl}">View / download tax invoice</a></p>`),
     };
   },

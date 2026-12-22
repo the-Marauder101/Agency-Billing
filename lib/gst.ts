@@ -3,8 +3,11 @@
  * - Agency not GST-registered -> no tax.
  * - Same state as client -> CGST + SGST (half each).
  * - Different state -> IGST.
- * Confirm rates, SAC codes and export (LUT) treatment with your CA.
+ * - Client outside India -> 0% (export of services; needs a valid LUT, so confirm with your CA).
  */
+/** GST state code for a client outside India ("Other Countries"). */
+export const EXPORT_STATE = "96";
+
 export type TaxBreakup = { cgst: number; sgst: number; igst: number; total: number };
 
 export function computeGst(opts: {
@@ -15,7 +18,7 @@ export function computeGst(opts: {
   ratePct: number;
 }): TaxBreakup {
   const { subtotalPaise, agencyGstin, agencyState, clientState, ratePct } = opts;
-  if (!agencyGstin) return { cgst: 0, sgst: 0, igst: 0, total: subtotalPaise };
+  if (!agencyGstin || clientState === EXPORT_STATE) return { cgst: 0, sgst: 0, igst: 0, total: subtotalPaise };
   const tax = Math.round((subtotalPaise * ratePct) / 100);
   if (agencyState === clientState) {
     const half = Math.round(tax / 2);
@@ -34,4 +37,11 @@ export const STATES: Record<string, string> = {
   "26": "Dadra & Nagar Haveli and Daman & Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa",
   "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
   "35": "Andaman & Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh",
+  "96": "Outside India (export)",
 };
+
+/** A GSTIN starts with its state code, which decides the place of supply; it wins over the form's choice. */
+export function clientState(gstin: string | null, chosen: string): string {
+  const fromGstin = gstin?.slice(0, 2) ?? "";
+  return fromGstin !== EXPORT_STATE && STATES[fromGstin] ? fromGstin : chosen;
+}

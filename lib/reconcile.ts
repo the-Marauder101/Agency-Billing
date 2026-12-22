@@ -6,7 +6,7 @@
  */
 
 export type StatementCredit = { row: number; date: string; amountPaise: number; narration: string; reference: string };
-export type OpenInvoice = { id: string; number: string; total_paise: number; client_name: string; due_date: string | null };
+export type OpenInvoice = { id: string; number: string; balance_paise: number; client_name: string; due_date: string | null };
 export type Suggestion = { credit: StatementCredit; invoice: OpenInvoice; confidence: "number" | "amount+name" | "amount" };
 
 /** Minimal RFC 4180 CSV parser (quotes, escaped quotes, CRLF). */
@@ -112,15 +112,15 @@ export function suggestMatches(credits: StatementCredit[], invoices: OpenInvoice
 
   for (const c of credits) {
     const n = norm(c.narration);
-    const inv = free().find((i) => n.includes(norm(i.number)) && c.amountPaise === i.total_paise);
+    const inv = free().find((i) => n.includes(norm(i.number)) && c.amountPaise === i.balance_paise);
     if (inv) take(c, inv, "number");
   }
   for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
-    const same = free().filter((i) => i.total_paise === c.amountPaise && mentionsClient(c.narration, i.client_name));
+    const same = free().filter((i) => i.balance_paise === c.amountPaise && mentionsClient(c.narration, i.client_name));
     if (same.length) take(c, same.sort((a, b) => (a.due_date ?? "").localeCompare(b.due_date ?? ""))[0], "amount+name");
   }
   for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
-    const same = free().filter((i) => i.total_paise === c.amountPaise);
+    const same = free().filter((i) => i.balance_paise === c.amountPaise);
     const sameCredits = credits.filter((x) => !usedCredit.has(x.row) && x.amountPaise === c.amountPaise);
     if (same.length === 1 && sameCredits.length === 1) take(c, same[0], "amount");
   }

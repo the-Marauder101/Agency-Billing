@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import { db } from "@/lib/db";
-import { inr, fmtDate } from "@/lib/money";
+import { inr, fmtDate, balanceOf } from "@/lib/money";
 import { draftThisMonthAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +39,7 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
                 <td>{i.clients?.company || i.clients?.name}</td>
                 <td>{i.status === "draft" ? <span className="muted">—</span> : fmtDate(i.issue_date)}</td>
                 <td>{fmtDate(i.due_date)}</td>
-                <td className="r num">{inr(i.total_paise)}</td>
+                <td className="r num">{inr(i.total_paise)}{i.status !== "paid" && i.amount_paid_paise > 0 && <div className="muted">{inr(balanceOf(i))} due</div>}</td>
                 <td><Pill s={i.status} />
                   {i.status === "paid" && i.payment_method && <div className="muted">{i.payment_method.replace(/_/g, " ").toUpperCase()}{i.payment_reference ? ` · ${i.payment_reference}` : ""}</div>}
                   {i.status !== "paid" && i.autocharge_status && <div className="muted">auto-charge {i.autocharge_status}</div>}

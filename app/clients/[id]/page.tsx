@@ -2,7 +2,7 @@ import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import { db, type Client, type Invoice, type Mandate, type Service, type ClientService } from "@/lib/db";
 import { STATES } from "@/lib/gst";
-import { inr, fmtDate } from "@/lib/money";
+import { inr, fmtDate, balanceOf } from "@/lib/money";
 import { mandateLabel, mandateUrl } from "@/lib/billing";
 import { requestPaymentMethodAction, updateClientAction, saveClientService } from "@/lib/actions";
 
@@ -48,9 +48,9 @@ export default async function ClientDetail({ params, searchParams }: { params: P
   const active = ms.find((m) => m.status === "active") ?? null;
   const latest = ms[0] ?? null;
   const open = invoices.filter((i) => i.status === "issued" || i.status === "overdue");
-  const outstanding = open.reduce((s, i) => s + i.total_paise, 0);
-  const overdue = open.filter((i) => i.status === "overdue").reduce((s, i) => s + i.total_paise, 0);
-  const paidTotal = invoices.filter((i) => i.status === "paid").reduce((s, i) => s + i.total_paise, 0);
+  const outstanding = open.reduce((s, i) => s + balanceOf(i), 0);
+  const overdue = open.filter((i) => i.status === "overdue").reduce((s, i) => s + balanceOf(i), 0);
+  const paidTotal = invoices.reduce((s, i) => s + i.amount_paid_paise, 0);
   const drafts = invoices.filter((i) => i.status === "draft").length;
   const plans = (cs ?? []) as (ClientService & { services: { name: string } })[];
 

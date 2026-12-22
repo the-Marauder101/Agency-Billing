@@ -34,7 +34,7 @@ export async function POST(req: Request) {
     switch (event) {
       case "payment_link.paid": {
         const payment = p.payment?.entity;
-        await markPaymentLinkPaid(p.payment_link.entity.id, payment.id, payment.created_at);
+        await markPaymentLinkPaid(p.payment_link.entity.id, payment.id, payment.amount, payment.created_at);
         break;
       }
       case "subscription.charged": {

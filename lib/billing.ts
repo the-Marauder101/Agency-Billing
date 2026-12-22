@@ -1,13 +1,13 @@
 import "server-only";
 import { db, must, getAgency, type Client, type ProposalItem, type Invoice, type Agency, type Mandate } from "./db";
-import { computeGst } from "./gst";
+import { computeGst, EXPORT_STATE } from "./gst";
 import {
   createPaymentLink, createPlan, createSubscription, cancelPaymentLink,
   createCustomer, createVirtualAccount, smartCollectEnabled, type VirtualAccount,
   createRegistrationLink, createOrder, createRecurringPayment,
 } from "./razorpay";
 import { sendEmail, templates } from "./email";
-import { todayIST, addDays, daysBetween } from "./money";
+import { todayIST, addDays, daysBetween, balanceOf } from "./money";
 
 const APP_URL = () => (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
 export const invoiceUrl = (token: string) => `${APP_URL()}/i/${token}`;
@@ -34,7 +34,7 @@ export async function alertAgency(text: string) {
   console.warn("[billing alert]", text);
 }
 
-type Line = { description: string; sac_code: string | null; amount_paise: number; service_id?: string | null };
+type Line = { description: string; sac_code: string | null; amount_paise: number; quantity?: number; service_id?: string | null };
 
 /**
  * Creates a numbered GST invoice, or a draft (no number, editable, never emailed).
@@ -70,6 +70,7 @@ export async function createInvoice(opts: {
       subtotal_paise: subtotal,
       cgst_paise: tax.cgst, sgst_paise: tax.sgst, igst_paise: tax.igst,
       total_paise: tax.total,
+      amount_paid_paise: opts.paid ? tax.total : 0,
       status: opts.draft ? "draft" : opts.paid ? "paid" : "issued",
       client_service_id: opts.clientServiceId ?? null,
       razorpay_payment_id: opts.paid?.paymentId ?? null,
@@ -80,6 +81,11 @@ export async function createInvoice(opts: {
   ) as Invoice;
 
   must(await db().from("invoice_lines").insert(lines.map((l, i) => ({ ...l, position: i, invoice_id: invoice.id }))).select("id"), "insert lines");
+  if (opts.paid) {
+    must(await db().from("invoice_payments").insert({
+      invoice_id: invoice.id, amount_paise: tax.total, method: "razorpay", razorpay_payment_id: opts.paid.paymentId, paid_at: opts.paid.paidAt,
+    }).select("id"), "record payment");
+  }
   return invoice;
 }
 
@@ -185,12 +191,13 @@ export async function draftThisMonth(): Promise<{ created: number; skipped: stri
   return { created, skipped };
 }
 
-/** Adds a Razorpay payment link to an unpaid invoice. Safe to retry. */
+/** Adds a Razorpay payment link for the balance of an unpaid invoice. Safe to retry. Clients abroad pay by transfer. */
 export async function attachPaymentLink(invoice: Invoice, client: Client): Promise<Invoice> {
-  if (invoice.payment_link_url || invoice.status === "paid") return invoice;
+  if (invoice.payment_link_url || invoice.status === "paid" || invoice.place_of_supply === EXPORT_STATE) return invoice;
   const link = await createPaymentLink({
-    amountPaise: invoice.total_paise,
-    referenceId: invoice.number!,
+    amountPaise: balanceOf(invoice),
+    // Razorpay wants a unique reference per link; a part payment replaces the link.
+    referenceId: invoice.amount_paid_paise ? `${invoice.number}-${invoice.amount_paid_paise}` : invoice.number!,
     description: `Invoice ${invoice.number}`,
     customer: { name: displayName(client), email: client.email, contact: client.phone },
     callbackUrl: invoiceUrl(invoice.token),
@@ -204,7 +211,7 @@ export async function attachPaymentLink(invoice: Invoice, client: Client): Promi
 }
 
 export async function emailInvoice(agency: Agency, client: Client, inv: Invoice) {
-  const t = templates.invoice(agency.legal_name, client.name, inv.number!, inv.total_paise, inv.due_date, invoiceUrl(inv.token), inv.payment_link_url);
+  const t = templates.invoice(agency.legal_name, client.name, inv.number!, balanceOf(inv), inv.due_date, invoiceUrl(inv.token), inv.payment_link_url);
   await sendEmail(client.email, t.subject, t.html);
 }
 
@@ -304,17 +311,19 @@ export async function acceptProposal(token: string, signer: { name: string; ip: 
 }
 
 /** Webhook: a payment link was paid. */
-export async function markPaymentLinkPaid(linkId: string, paymentId: string, paidAtUnix: number) {
-  const upd = await db().from("invoices")
-    .update({ status: "paid", payment_method: "razorpay", razorpay_payment_id: paymentId, paid_at: new Date(paidAtUnix * 1000).toISOString() })
-    .eq("razorpay_payment_link_id", linkId).neq("status", "paid")
-    .select("*").maybeSingle();
-  if (upd.error) throw new Error(upd.error.message);
-  if (!upd.data) return; // unknown link or already paid
-  const inv = upd.data as Invoice;
-  const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
-  const t = templates.receipt(agency.legal_name, client.name, inv.number!, inv.total_paise, invoiceUrl(inv.token));
-  await sendEmail(client.email, t.subject, t.html);
+export async function markPaymentLinkPaid(linkId: string, paymentId: string, amountPaise: number, paidAtUnix: number) {
+  const found = await db().from("invoices").select("*").eq("razorpay_payment_link_id", linkId).maybeSingle();
+  if (found.error) throw new Error(found.error.message);
+  const inv = found.data as Invoice | null;
+  if (!inv) return; // not one of our links
+  const due = balanceOf(inv);
+  const ok = await recordOfflinePayment(inv.id, {
+    method: "razorpay", reference: "", paidAt: new Date(paidAtUnix * 1000).toISOString(), razorpayPaymentId: paymentId,
+    amountPaise: Math.min(amountPaise, due),
+  });
+  if (ok ? amountPaise > due : inv.razorpay_payment_id !== paymentId) {
+    await alertAgency(`${inv.number} received ${amountPaise / 100} by payment link but only ${due / 100} was due. Check for a double payment in Razorpay.`);
+  }
 }
 
 /** Webhook: a retainer was charged. Creates the paid GST invoice for that month. */
@@ -391,7 +400,7 @@ export async function runDailyBilling() {
       const nextOffset = REMINDER_OFFSETS[inv.reminders_sent];
       const sentToday = inv.last_reminder_at && inv.last_reminder_at.slice(0, 10) === today;
       if (nextOffset !== undefined && late >= nextOffset && !sentToday) {
-        const t = templates.reminder(agency.legal_name, client.name, inv.number!, inv.total_paise, inv.due_date, late, inv.payment_link_url, invoiceUrl(inv.token));
+        const t = templates.reminder(agency.legal_name, client.name, inv.number!, balanceOf(inv), inv.due_date, late, inv.payment_link_url, invoiceUrl(inv.token));
         await sendEmail(client.email, t.subject, t.html);
         await db().from("invoices").update({ reminders_sent: inv.reminders_sent + 1, last_reminder_at: new Date().toISOString() }).eq("id", inv.id);
         log.push(`reminded ${inv.number} (${late}d)`);
@@ -450,37 +459,43 @@ export type OfflinePayment = {
   reference: string;       // UTR / RRN / cheque no.
   paidAt: string;          // ISO
   razorpayPaymentId?: string;
+  amountPaise?: number;    // default: everything still owed
 };
 
 /**
- * Marks an unpaid invoice paid from a payment we saw outside its payment link.
- * Cancels the now-unneeded payment link and emails a receipt. Returns false if the
- * invoice was already paid or the reference was already used on another invoice.
+ * Records money received (or TDS deducted) against an unpaid invoice, in full or in part.
+ * The invoice is marked paid once nothing is owed. The old payment link is cancelled, since
+ * its amount is now wrong; after a part payment a new one is made for the balance. Returns
+ * false if the invoice isn't open or the reference was already used.
  */
 export async function recordOfflinePayment(invoiceId: string, p: OfflinePayment, opts: { emailReceipt?: boolean } = {}): Promise<boolean> {
-  const reference = p.reference.trim() || null;
-  if (reference) {
-    const used = await db().from("invoices").select("number").eq("payment_reference", reference).maybeSingle();
-    if (used.data) return false;
-  }
-  const upd = await db().from("invoices")
-    .update({
-      status: "paid", paid_at: p.paidAt, payment_method: p.method, payment_reference: reference,
-      razorpay_payment_id: p.razorpayPaymentId ?? `manual:${invoiceId}`,
-    })
-    .eq("id", invoiceId).in("status", ["issued", "overdue"])
-    .select("*").maybeSingle();
-  if (upd.error) throw new Error(upd.error.message);
-  if (!upd.data) return false;
-  const inv = upd.data as Invoice;
+  const res = await db().rpc("record_invoice_payment", {
+    p_invoice: invoiceId, p_amount: p.amountPaise ?? null, p_method: p.method, p_reference: p.reference.trim() || null,
+    p_paid_at: p.paidAt, p_razorpay_payment_id: p.razorpayPaymentId ?? null,
+  });
+  if (res.error) throw new Error(res.error.message);
+  let inv = (res.data as Invoice[] | null)?.[0];
+  if (!inv) return false;
+  const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
 
-  if (inv.razorpay_payment_link_id) {
-    await cancelPaymentLink(inv.razorpay_payment_link_id).catch((e) =>
-      console.warn(`could not cancel payment link for ${inv.number}`, e));
+  // A link that was itself just paid can't be cancelled, and doesn't need to be.
+  if (inv.razorpay_payment_link_id && p.method !== "razorpay") {
+    try {
+      await cancelPaymentLink(inv.razorpay_payment_link_id);
+      if (inv.status !== "paid") {
+        inv = must(await db().from("invoices").update({ razorpay_payment_link_id: null, payment_link_url: null })
+          .eq("id", inv.id).select("*").single(), "clear payment link") as Invoice;
+        inv = await attachPaymentLink(inv, client);
+      }
+    } catch (e) {
+      // If it couldn't be cancelled it may have just been paid; keep it so the webhook still finds the invoice.
+      console.warn(`could not replace payment link for ${inv.number}`, e);
+      if (inv.status !== "paid") await alertAgency(`${inv.number} is part-paid but its payment link could not be replaced. The old link may still show the earlier amount.`);
+    }
   }
-  if (opts.emailReceipt !== false) {
-    const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
-    const t = templates.receipt(agency.legal_name, client.name, inv.number!, inv.total_paise, invoiceUrl(inv.token));
+  if (opts.emailReceipt !== false && p.method !== "tds") {
+    const received = p.amountPaise ?? inv.total_paise;
+    const t = templates.receipt(agency.legal_name, client.name, inv.number!, received, invoiceUrl(inv.token), balanceOf(inv));
     await sendEmail(client.email, t.subject, t.html);
   }
   return true;
@@ -505,7 +520,7 @@ export async function ensureVirtualAccount(client: Client): Promise<Client> {
 
 /**
  * Webhook: money arrived in a client's Smart Collect account.
- * Pays the oldest open invoice of exactly that amount; otherwise parks it for /reconcile.
+ * Pays the oldest open invoice with exactly that much owed; otherwise parks it for /reconcile.
  */
 export async function recordVirtualAccountCredit(e: {
   vaId: string; paymentId: string; amountPaise: number; paidAtUnix: number;
@@ -517,11 +532,11 @@ export async function recordVirtualAccountCredit(e: {
   const client = (await db().from("clients").select("*").eq("va_id", e.vaId).maybeSingle()).data as Client | null;
 
   if (client) {
-    const open = await db().from("invoices").select("id, number")
-      .eq("client_id", client.id).in("status", ["issued", "overdue"]).eq("total_paise", e.amountPaise)
-      .order("due_date", { ascending: true }).limit(1);
+    const open = await db().from("invoices").select("id, total_paise, amount_paid_paise")
+      .eq("client_id", client.id).in("status", ["issued", "overdue"])
+      .order("due_date", { ascending: true });
     if (open.error) throw new Error(open.error.message);
-    const inv = open.data?.[0];
+    const inv = open.data?.find((i) => balanceOf(i) === e.amountPaise);
     if (inv && await recordOfflinePayment(inv.id, {
       method: e.method, reference: e.reference, paidAt, razorpayPaymentId: e.paymentId,
     })) return;
@@ -675,12 +690,12 @@ export async function scheduleAutocharge(invoiceId: string): Promise<string | nu
   if (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing") return "A charge is already scheduled.";
   const m = await activeMandate(inv.client_id);
   if (!m) return "This client has no active saved payment method.";
-  if (inv.total_paise > m.max_amount_paise) return `The invoice is above the client's approved limit of ${m.max_amount_paise / 100} per charge.`;
+  if (balanceOf(inv) > m.max_amount_paise) return `The invoice is above the client's approved limit of ${m.max_amount_paise / 100} per charge.`;
 
   const chargeOn = addDays(todayIST(), AUTOCHARGE_NOTICE_DAYS);
   await db().from("invoices").update({ autocharge_on: chargeOn, autocharge_status: "scheduled" }).eq("id", inv.id);
   const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
-  const t = templates.preDebitNotice(agency.legal_name, client.name, inv.number!, inv.total_paise, chargeOn, mandateLabel(m), invoiceUrl(inv.token), inv.payment_link_url);
+  const t = templates.preDebitNotice(agency.legal_name, client.name, inv.number!, balanceOf(inv), chargeOn, mandateLabel(m), invoiceUrl(inv.token), inv.payment_link_url);
   await sendEmail(client.email, t.subject, t.html);
   return null;
 }
@@ -690,7 +705,7 @@ async function autochargeFailed(inv: Invoice, reason: string) {
   const [agency, client] = await Promise.all([getAgency(), getClient(inv.client_id)]);
   let withLink = inv;
   try { withLink = await attachPaymentLink(inv, client); } catch { /* the daily job retries */ }
-  const t = templates.autochargeFailed(agency.legal_name, client.name, inv.number!, inv.total_paise, withLink.payment_link_url, invoiceUrl(inv.token));
+  const t = templates.autochargeFailed(agency.legal_name, client.name, inv.number!, balanceOf(inv), withLink.payment_link_url, invoiceUrl(inv.token));
   await sendEmail(client.email, t.subject, t.html);
   await alertAgency(`Automatic charge for ${inv.number} (${displayName(client)}) failed: ${reason}. The client was emailed a pay link.`);
 }
@@ -709,13 +724,13 @@ async function runAutocharges(today: string): Promise<string[]> {
     try {
       const m = await activeMandate(inv.client_id);
       if (!m?.razorpay_token_id || !m.razorpay_customer_id) throw new Error("no active saved payment method");
-      if (inv.total_paise > m.max_amount_paise) throw new Error("amount is above the approved limit");
+      if (balanceOf(inv) > m.max_amount_paise) throw new Error("amount is above the approved limit");
       const client = await getClient(inv.client_id);
-      const order = await createOrder({ amountPaise: inv.total_paise, receipt: inv.number!, notes: { invoice_id: inv.id } });
+      const order = await createOrder({ amountPaise: balanceOf(inv), receipt: inv.number!, notes: { invoice_id: inv.id } });
       await db().from("invoices").update({ razorpay_order_id: order.id }).eq("id", inv.id);
       await createRecurringPayment({
         orderId: order.id, customerId: m.razorpay_customer_id, tokenId: m.razorpay_token_id,
-        amountPaise: inv.total_paise, email: client.email, contact: client.phone,
+        amountPaise: balanceOf(inv), email: client.email, contact: client.phone,
         description: `Invoice ${inv.number}`, notes: { invoice_id: inv.id },
       });
       log.push(`charging ${inv.number}`);
