@@ -1,15 +1,18 @@
 import type { ReactNode } from "react";
 import Nav from "./Nav";
 import Brand from "./Brand";
+import { currentUser } from "@/lib/session";
 
 /** Admin page frame: sidebar navigation + content column. */
-export default function Shell({ children }: { children: ReactNode }) {
+export default async function Shell({ children }: { children: ReactNode }) {
+  const user = await currentUser();
   return (
     <div className="app">
       <aside className="sidebar noprint">
         <Brand />
-        <Nav />
+        <Nav owner={!!user?.owner} />
         <div className="sidebar-foot">
+          {user && <p className="help" style={{ margin: "0 0 8px" }}>Signed in as {user.name}</p>}
           <form action="/api/logout" method="post"><button className="sm">Log out</button></form>
         </div>
       </aside>

@@ -8,7 +8,8 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Razorpay via raw REST (`lib/razorpay.ts`), no SDK. All money is integer **paise**.
 - Business logic lives in `lib/billing.ts` (accept proposal, issue milestone, start retainer, webhook handlers, daily job).
 - Admin mutations are server actions in `lib/actions.ts`; every one calls `requireAdmin()` first – keep it that way, because server actions can be POSTed from public pages.
-- Auth: single admin password → HMAC cookie (`lib/auth.ts`, `middleware.ts`). Public routes are listed in `middleware.ts`.
+- Auth: signed cookies (`lib/auth.ts`, `lib/session.ts`, `middleware.ts`). The main admin is `ADMIN_PASSWORD` (login ID `admin`, no DB row, so it can't be locked out). Team members are `app_users` rows, looked up on every request; raising `session_version` signs one out. Public routes are listed in `middleware.ts`.
+- There are no roles yet: every member has full access except `/team`, whose actions call `requireOwner()` (which calls `requireAdmin()`).
 - Public pages: `/p/[token]` proposal, `/i/[token]` invoice (print to PDF), `/pm/[token]` save a payment method.
 - UI: `components/Shell.tsx` (sidebar, `PageHeader`, `Pill`, `Flash`) + tokens/components in `app/globals.css`.
 - Look: VBOG branding (`components/Brand.tsx`, `.app, .auth` overrides in `globals.css`) is for the admin side only. Client-facing pages carry the agency's own name and the neutral style.

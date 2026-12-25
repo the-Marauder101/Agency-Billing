@@ -75,3 +75,4 @@ export type ClientService = {
 };
 export type InvoiceLine = { id?: string; description: string; sac_code: string | null; amount_paise: number; quantity?: number; service_id?: string | null; position?: number };
 export type InvoicePayment = { id: string; invoice_id: string; amount_paise: number; method: string; reference: string | null; paid_at: string };
+export type TeamMember = { id: string; login_id: string; name: string; active: boolean; last_login_at: string | null };

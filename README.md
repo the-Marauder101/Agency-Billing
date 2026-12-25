@@ -21,6 +21,7 @@ Proposal → client accepts online → billing runs on its own.
 | Services & prices | **Services** lists what you sell; each client has its own price per service on their page |
 | Monthly billing | **Draft this month's bills** creates a draft per active client service; edit, then **Issue & send** |
 | Proposal not accepted | Reminders 3, 7 and 14 days after sending; you're alerted after the last |
+| Team logins | **Team** (main admin only): give each person an ID and password, reset it, or remove their access, which signs them out at once |
 | Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
 
 Stack: Next.js 15 (App Router) on Vercel · Supabase Postgres · Razorpay · Resend (email).
@@ -65,7 +66,7 @@ Push to GitHub → import into Vercel → add the same env vars → deploy.
 `vercel.json` schedules the daily billing job at 09:00 IST.
 
 ## 5. First run (in test mode)
-1. Log in with `ADMIN_PASSWORD` → **Settings**: legal name, GSTIN, state, address, billing email.
+1. Log in with the ID `admin` and `ADMIN_PASSWORD` → **Settings**: legal name, GSTIN, state, address, billing email.
 2. **Clients** → add yourself as a test client (use your own email).
 3. **Proposals → New**: one ₹1,000/month retainer (2 months) + one ₹500 milestone "on acceptance". Save → **Email proposal**.
 4. Open the email, accept. You should get an invoice email and an autopay email.
@@ -86,7 +87,7 @@ When it all works: swap to live Razorpay keys + a new live webhook secret, and r
 - **Credit notes / cancelling an issued invoice** (GST needs a credit note, not deletion).
 - **Foreign-currency invoices**: clients outside India are billed in INR at 0% GST (set their state to "Outside India (export)" and add your LUT number in Settings; confirm with your CA).
 - **Autopay limits**: RBI caps automatic debits that don't need the client's extra approval. For large retainers, check Razorpay's current UPI/card limits or use bank e-mandate.
-- Tally / Zoho Books export, WhatsApp reminders, multiple team logins, PDF attachments in email.
+- Tally / Zoho Books export, WhatsApp reminders, roles for team logins (every member has full access today), PDF attachments in email.
 - Accounting reconciliation against your bank: Razorpay settles to your bank account; download the settlement report from Razorpay, or add RazorpayX later.
 
 ## Security notes
