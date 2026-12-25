@@ -1,9 +1,10 @@
 "use server";
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db, must, getAgency, type Client, type Invoice } from "./db";
-import { SESSION_COOKIE, expectedSessionToken, safeEqual } from "./auth";
+import { OWNER_LOGIN, type SessionUser } from "./auth";
+import { currentUser } from "./session";
+import { hashPassword } from "./password";
 import { toPaise, balanceOf, plural } from "./money";
 import { clientState } from "./gst";
 import { sendEmail, templates } from "./email";
@@ -16,9 +17,15 @@ import { readStatement, suggestMatches, type Suggestion } from "./reconcile";
 import { todayIST } from "./money";
 
 /** Server actions can be POSTed from any URL, so each one checks the session itself. */
-async function requireAdmin() {
-  const c = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
-  if (!c || !safeEqual(c, await expectedSessionToken())) throw new Error("Not signed in");
+async function requireAdmin(): Promise<SessionUser> {
+  const user = await currentUser();
+  if (!user) throw new Error("Not signed in");
+  return user;
+}
+
+/** Managing logins is for the main admin only, so a member can't add accounts or change someone's password. */
+async function requireOwner() {
+  if (!(await requireAdmin()).owner) throw new Error("Only the main admin can manage the team");
 }
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
@@ -325,4 +332,52 @@ export async function saveClientService(f: FormData) {
   else must(await db().from("client_services").insert(row).select("id"), "add client service");
   revalidatePath(`/clients/${clientId}`);
   redirect(`/clients/${clientId}?msg=` + encodeURIComponent("Service saved."));
+}
+
+// ---------- Team logins ----------
+
+export type TeamState = { error?: string; savedLogin?: string };
+
+const passwordError = (pw: string) => (pw.length < 10 || pw.length > 200 ? "Use a password of at least 10 characters." : null);
+
+export async function addTeamMember(_prev: TeamState, f: FormData): Promise<TeamState> {
+  await requireOwner();
+  const name = str(f, "name");
+  const loginId = str(f, "login_id").toLowerCase();
+  const password = String(f.get("password") ?? "");
+  if (!name) return { error: "Enter their name." };
+  if (!/^[a-z0-9._@+-]{3,80}$/.test(loginId)) return { error: "The login ID needs at least 3 characters: letters, numbers and . _ - @ + only, no spaces." };
+  const bad = passwordError(password);
+  if (bad) return { error: bad };
+  const taken = { error: `The login ID "${loginId}" is already taken.` };
+  if (loginId === OWNER_LOGIN) return taken;
+  const { error } = await db().from("app_users").insert({ name, login_id: loginId, password_hash: await hashPassword(password) });
+  if (error?.code === "23505") return taken;
+  if (error) throw new Error(`add team member: ${error.message}`);
+  revalidatePath("/team");
+  return { savedLogin: loginId };
+}
+
+/** Raising session_version makes every cookie the member already has stop working. */
+async function updateMember(id: string, changes: { password_hash?: string; active?: boolean }) {
+  const member = must(await db().from("app_users").select("session_version").eq("id", id).single(), "team member") as { session_version: number };
+  return must(await db().from("app_users").update({ ...changes, session_version: member.session_version + 1 })
+    .eq("id", id).select("name, login_id").single(), "update team member") as { name: string; login_id: string };
+}
+
+export async function resetTeamPassword(_prev: TeamState, f: FormData): Promise<TeamState> {
+  await requireOwner();
+  const password = String(f.get("password") ?? "");
+  const bad = passwordError(password);
+  if (bad) return { error: bad };
+  const member = await updateMember(str(f, "id"), { password_hash: await hashPassword(password) });
+  return { savedLogin: member.login_id };
+}
+
+export async function setTeamAccess(f: FormData) {
+  await requireOwner();
+  const active = str(f, "active") === "on";
+  const { name } = await updateMember(str(f, "id"), { active });
+  revalidatePath("/team");
+  redirect("/team?msg=" + encodeURIComponent(active ? `${name} can sign in again.` : `${name} has been signed out and can no longer sign in.`));
 }

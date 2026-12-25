@@ -191,6 +191,7 @@ details.pop > .pop-body { position: absolute; right: 0; z-index: 20; margin-top:
 .app .card-head { min-height: 57px; padding-top: 12px; padding-bottom: 12px; }
 .app .card-head h3 { font-size: 15px; }
 .app .grid-2 { align-items: start; }
+.login-details { margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 3px; background: var(--line-2); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- Responsive ---------- */
 @media (max-width: 900px) {
