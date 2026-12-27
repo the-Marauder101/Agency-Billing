@@ -165,7 +165,8 @@ begin
     on conflict on constraint invoice_counters_pkey do update set last_seq = c.last_seq + 1
     returning c.last_seq into v_seq;
   select invoice_prefix into v_prefix from agency_settings where id = 1;
-  return v_prefix || '/' || v_fy || '/' || lpad(v_seq::text, 4, '0');
+  -- lpad cuts text longer than its length, so the width grows with the number
+  return rtrim(v_prefix, '/ ') || '/' || v_fy || '/' || lpad(v_seq::text, greatest(3, length(v_seq::text)), '0');
 end $$;
 
 create index if not exists invoices_status_idx on invoices (status, due_date);

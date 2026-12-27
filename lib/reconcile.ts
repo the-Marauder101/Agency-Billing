@@ -68,7 +68,7 @@ export function readStatement(text: string): { credits: StatementCredit[]; error
   const cDate = findCol(h, /value date/) >= 0 ? findCol(h, /value date/) : findCol(h, /date/);
   const cCredit = findCol(h, /credit|deposit/);
   const cAmount = cCredit >= 0 ? -1 : findCol(h, /amount|amt/);
-  const cType = findCol(h, /^(cr\/dr|dr\/cr|type|transaction type)$/);
+  const cType = findCol(h, /^(cr ?\/ ?dr|dr ?\/ ?cr|type|transaction type)$/);
   const cNarr = findCol(h, /narration|description|particulars|remarks|details/);
   const cRef = findCol(h, /utr|ref|chq|cheque/);
 
