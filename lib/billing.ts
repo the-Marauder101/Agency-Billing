@@ -1,13 +1,14 @@
 import "server-only";
-import { db, must, getAgency, type Client, type ProposalItem, type Invoice, type Agency, type Mandate } from "./db";
+import { db, must, getAgency, type Client, type ClientService, type ProposalItem, type Invoice, type Agency, type Mandate } from "./db";
 import { computeGst, EXPORT_STATE } from "./gst";
 import {
   createPaymentLink, createPlan, createSubscription, cancelPaymentLink,
   createCustomer, createVirtualAccount, smartCollectEnabled, type VirtualAccount,
-  createRegistrationLink, createOrder, createRecurringPayment,
+  createRegistrationLink, createOrder, createRecurringPayment, razorpayOn,
 } from "./razorpay";
-import { sendEmail, templates } from "./email";
-import { todayIST, addDays, daysBetween, balanceOf } from "./money";
+import { sendEmail, emailConfigured, templates, type HowToPay } from "./email";
+import { payTo } from "./upi";
+import { todayIST, addDays, daysBetween, balanceOf, plural } from "./money";
 
 const APP_URL = () => (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
 export const invoiceUrl = (token: string) => `${APP_URL()}/i/${token}`;
@@ -15,6 +16,8 @@ export const proposalUrl = (token: string) => `${APP_URL()}/p/${token}`;
 export const mandateUrl = (token: string) => `${APP_URL()}/pm/${token}`;
 
 const displayName = (c: Client) => c.company || c.name;
+/** What a recurring line is called: its own text, or the catalogue service's name. */
+export const serviceName = (cs: { description: string | null; services: { name: string } | null }) => cs.description || cs.services?.name || "Service";
 
 export async function getClient(id: string): Promise<Client> {
   return must(await db().from("clients").select("*").eq("id", id).single(), "client");
@@ -121,18 +124,24 @@ export async function issueDraftInvoice(id: string, collect: "request" | "autoch
   // Claim the draft first so a double click can't burn two numbers.
   const claim = await db().from("invoices").update({ status: "issued", issue_date: today, due_date: due }).eq("id", id).eq("status", "draft").select("id");
   if (!claim.data?.length) throw new Error("This invoice is already issued.");
-  const number = must(await db().rpc("next_invoice_number", { p_date: today }), "invoice number") as unknown as string;
+  const num = await db().rpc("next_invoice_number", { p_date: today });
+  if (num.error) {
+    await db().from("invoices").update({ status: "draft" }).eq("id", id); // never leave an issued invoice without a number
+    throw new Error(`invoice number: ${num.error.message}`);
+  }
+  const number = num.data as string;
   let inv = must(await db().from("invoices").update({
     number, place_of_supply: client.state_code, cgst_paise: tax.cgst, sgst_paise: tax.sgst, igst_paise: tax.igst, total_paise: tax.total,
   }).eq("id", id).select("*").single(), "issue invoice") as Invoice;
 
   let warning: string | undefined;
-  if (collect !== "none" && process.env.RAZORPAY_KEY_ID) {
+  if (collect !== "none") {
     try { inv = await attachPaymentLink(inv, client); }
     catch (e) { warning = `Payment link failed (the daily job will retry): ${(e as Error).message}`; }
   }
-  await emailInvoice(agency, client, inv);
-  if (!client.email) warning = (warning ? warning + " " : "") + `Not emailed: ${displayName(client)} has no email address yet.`;
+  // The invoice is already issued, so a failed email is a warning and can be sent again from its page.
+  const problem = await emailInvoice(agency, client, inv).catch((e) => (e as Error).message);
+  if (problem) warning = (warning ? warning + " " : "") + `${inv.number} is issued but was not emailed: ${problem}`;
   if (collect === "autocharge") {
     const err = await scheduleAutocharge(inv.id);
     if (err) warning = (warning ? warning + " " : "") + `Not scheduled for automatic charge: ${err}`;
@@ -146,7 +155,7 @@ export async function deleteDraftInvoice(id: string) {
   if (r.error) throw new Error(r.error.message);
 }
 
-// ---------- Recurring services: "Bill this month" ----------
+// ---------- Recurring services ----------
 
 const monthKey = (iso: string) => iso.slice(0, 7);
 const monthsBetween = (a: string, b: string) =>
@@ -156,8 +165,9 @@ const monthsBetween = (a: string, b: string) =>
  * Creates one draft invoice per active client service due this month (monthly, or every
  * 3rd month from its start for quarterly). Nothing is numbered or emailed; review the
  * drafts and issue them. Running it twice in a month does nothing the second time.
+ * `onSchedule` (the daily job) also waits for a service's exact start date.
  */
-export async function draftThisMonth(): Promise<{ created: number; skipped: string[] }> {
+export async function draftThisMonth(onSchedule = false): Promise<{ created: Invoice[]; skipped: string[] }> {
   const today = todayIST();
   const period = monthKey(today);
   const label = new Date(today + "T00:00:00Z").toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
@@ -165,24 +175,26 @@ export async function draftThisMonth(): Promise<{ created: number; skipped: stri
     .eq("status", "active").eq("clients.status", "active").in("billing_cycle", ["monthly", "quarterly"]);
   if (res.error) throw new Error(res.error.message);
   const agency = await getAgency();
-  let created = 0;
+  const created: Invoice[] = [];
   const skipped: string[] = [];
   for (const row of res.data ?? []) {
-    const cs = row as unknown as { id: string; price_paise: number; billing_cycle: string; start_date: string | null; last_billed_period: string | null; service_id: string; services: { name: string; sac_code: string | null }; clients: Client };
+    const cs = row as unknown as ClientService & { services: { name: string; sac_code: string | null } | null; clients: Client };
     if (cs.last_billed_period === period || cs.price_paise <= 0) continue;
-    if (cs.start_date && monthKey(cs.start_date) > period) continue;
+    if (cs.start_date && (onSchedule ? cs.start_date > today : monthKey(cs.start_date) > period)) continue;
+    if (cs.end_date && monthKey(cs.end_date) < period) continue;
     if (cs.billing_cycle === "quarterly" && cs.start_date && monthsBetween(cs.start_date, today) % 3 !== 0) continue;
-    // Claim the period first so two clicks can't create two drafts.
-    const claim = await db().from("client_services").update({ last_billed_period: period }).eq("id", cs.id)
-      .or(`last_billed_period.is.null,last_billed_period.neq.${period}`).select("id");
-    if (!claim.data?.length) continue;
+    // Claim the period first so two clicks can't create two drafts: only the run that still sees the old value wins.
+    // (Not an .or() filter: PostgREST rejects that on an update that returns only other columns.)
+    const mine = db().from("client_services").update({ last_billed_period: period }).eq("id", cs.id);
+    const claim = await (cs.last_billed_period === null ? mine.is("last_billed_period", null) : mine.eq("last_billed_period", cs.last_billed_period)).select("id");
+    if (claim.error) { skipped.push(`${displayName(cs.clients)}: ${claim.error.message}`); continue; }
+    if (!claim.data.length) continue;
     try {
       const cycleLabel = cs.billing_cycle === "quarterly" ? `${label} – quarter` : label;
-      await createInvoice({
+      created.push(await createInvoice({
         agency, client: cs.clients, draft: true, clientServiceId: cs.id, periodLabel: cycleLabel,
-        lines: [{ description: `${cs.services.name} – ${cycleLabel}`, sac_code: cs.services.sac_code ?? agency.default_sac, amount_paise: cs.price_paise, service_id: cs.service_id }],
-      });
-      created++;
+        lines: [{ description: `${serviceName(cs)} – ${cycleLabel}`, sac_code: cs.sac_code ?? cs.services?.sac_code ?? agency.default_sac, amount_paise: cs.price_paise, service_id: cs.service_id }],
+      }));
     } catch (e) {
       await db().from("client_services").update({ last_billed_period: cs.last_billed_period }).eq("id", cs.id);
       skipped.push(`${displayName(cs.clients)}: ${(e as Error).message}`);
@@ -191,9 +203,44 @@ export async function draftThisMonth(): Promise<{ created: number; skipped: stri
   return { created, skipped };
 }
 
+/**
+ * Daily job: from the billing day on, turn this month's recurring services into drafts, or issue
+ * and email them, as chosen in Settings. Anything that can't be emailed stays a draft.
+ */
+async function runRecurring(agency: Agency, today: string): Promise<string[]> {
+  const ended = await db().from("client_services").update({ status: "ended" }).eq("status", "active").lt("end_date", today.slice(0, 8) + "01").select("id");
+  if (ended.error) throw new Error(ended.error.message);
+  if (agency.recurring_mode === "manual" || Number(today.slice(8)) < agency.billing_day) return [];
+
+  const { created, skipped } = await draftThisMonth(true);
+  const problems = [...skipped];
+  let sent = 0, kept = 0;
+  for (const draft of created) {
+    if (agency.recurring_mode === "draft") { kept++; continue; }
+    try {
+      const client = await getClient(draft.client_id);
+      const to = payTo(agency, client, client.state_code);
+      const blocker = !client.email ? "no email address"
+        : !emailConfigured() ? "email sending isn't set up"
+        : !to.vpa && !to.bank && !razorpayOn(agency) ? "no UPI ID or bank details in Settings" : null;
+      if (blocker) { kept++; problems.push(`${displayName(client)}: ${blocker}, kept as a draft`); continue; }
+      const { warning } = await issueDraftInvoice(draft.id, razorpayOn(agency) && await activeMandate(client.id) ? "autocharge" : "request");
+      sent++;
+      if (warning) problems.push(`${displayName(client)}: ${warning}`);
+    } catch (e) {
+      kept++;
+      problems.push(`draft ${draft.id}: ${(e as Error).message}`);
+    }
+  }
+  if (!sent && !kept && !problems.length) return [];
+  const summary = [sent && `${plural(sent, "recurring invoice")} sent`, kept && `${plural(kept, "draft")} waiting for you to review and issue`].filter(Boolean).join(", ") || "Recurring billing needs attention";
+  await alertAgency(`${summary}.${problems.length ? ` Check: ${problems.join(" | ")}` : ""}`);
+  return [summary];
+}
+
 /** Adds a Razorpay payment link for the balance of an unpaid invoice. Safe to retry. Clients abroad pay by transfer. */
 export async function attachPaymentLink(invoice: Invoice, client: Client): Promise<Invoice> {
-  if (invoice.payment_link_url || invoice.status === "paid" || invoice.place_of_supply === EXPORT_STATE) return invoice;
+  if (invoice.payment_link_url || invoice.status === "paid" || invoice.place_of_supply === EXPORT_STATE || !razorpayOn(await getAgency())) return invoice;
   const link = await createPaymentLink({
     amountPaise: balanceOf(invoice),
     // Razorpay wants a unique reference per link; a part payment replaces the link.
@@ -210,9 +257,25 @@ export async function attachPaymentLink(invoice: Invoice, client: Client): Promi
   ) as Invoice;
 }
 
-export async function emailInvoice(agency: Agency, client: Client, inv: Invoice) {
-  const t = templates.invoice(agency.legal_name, client.name, inv.number!, balanceOf(inv), inv.due_date, invoiceUrl(inv.token), inv.payment_link_url);
-  await sendEmail(client.email, t.subject, t.html);
+function howToPay(agency: Agency, client: Client, inv: Invoice): HowToPay {
+  const { vpa, bank } = payTo(agency, client, inv.place_of_supply);
+  return {
+    number: inv.number!, balancePaise: balanceOf(inv), viewUrl: invoiceUrl(inv.token),
+    payUrl: razorpayOn(agency) ? inv.payment_link_url : null, vpa, payee: agency.upi_payee_name || agency.legal_name, bank,
+  };
+}
+
+/** Emails the invoice, or a reminder once it has gone out before. Returns why nothing was sent, or null. */
+export async function emailInvoice(agency: Agency, client: Client, inv: Invoice, remind = false): Promise<string | null> {
+  const pay = howToPay(agency, client, inv);
+  const t = remind
+    ? templates.reminder(agency.legal_name, client.name, inv.due_date, inv.due_date ? daysBetween(inv.due_date, todayIST()) : 0, pay)
+    : templates.invoice(agency.legal_name, client.name, inv.due_date, pay);
+  if (!await sendEmail(client.email, t.subject, t.html, agency.email)) {
+    return client.email ? "email sending isn't set up yet." : `${displayName(client)} has no email address yet.`;
+  }
+  await db().from("invoices").update({ emailed_at: new Date().toISOString() }).eq("id", inv.id);
+  return null;
 }
 
 /** Bill a milestone exactly once: invoice + payment link + email. */
@@ -237,12 +300,26 @@ export async function issueMilestone(item: ProposalItem, client: Client): Promis
   return inv;
 }
 
-/** Start a monthly retainer: Razorpay plan + subscription, email the autopay link. */
+/**
+ * Start a monthly retainer. With Razorpay on: plan + subscription, and email the autopay link.
+ * Otherwise it becomes a recurring service, invoiced each month for the agreed number of months.
+ */
 export async function startRetainer(item: ProposalItem, client: Client) {
   const existing = await db().from("subscriptions").select("id").eq("proposal_item_id", item.id).maybeSingle();
   if (existing.data) return;
 
   const agency = await getAgency();
+  if (!razorpayOn(agency)) {
+    const start = todayIST();
+    const last = new Date(start.slice(0, 8) + "01T00:00:00Z"); // the 1st, so adding months can't overflow
+    last.setUTCMonth(last.getUTCMonth() + Math.max(1, item.months ?? 12) - 1);
+    const ins = await db().from("client_services").insert({
+      client_id: client.id, proposal_item_id: item.id, description: item.description, sac_code: item.sac_code,
+      price_paise: item.amount_paise, billing_cycle: "monthly", start_date: start, end_date: last.toISOString().slice(0, 10),
+    });
+    if (ins.error && ins.error.code !== "23505") throw new Error(ins.error.message);
+    return;
+  }
   const monthly = computeGst({
     subtotalPaise: item.amount_paise, agencyGstin: agency.gstin, agencyState: agency.state_code,
     clientState: client.state_code, ratePct: Number(agency.gst_rate),
@@ -296,7 +373,7 @@ export async function acceptProposal(token: string, signer: { name: string; ip: 
       problems.push(`${item.description}: ${(e as Error).message}`);
     }
   }
-  if (proposal.collect_payment_method) {
+  if (proposal.collect_payment_method && razorpayOn(await getAgency())) {
     try {
       await requestPaymentMethod(client);
     } catch (e) {
@@ -355,14 +432,13 @@ export async function recordSubscriptionCharge(rzpSubId: string, paymentId: stri
   await sendEmail(client.email, t.subject, t.html);
 }
 
-/** Reminder schedule in days relative to due date: 2 days before, then 1, 7, 14 days late. */
-const REMINDER_OFFSETS = [-2, 1, 7, 14];
-
-/** Daily job: bill dated milestones, retry failed links, chase unpaid invoices. */
+/** Daily job: bill dated milestones and recurring services, chase unpaid invoices, charge saved methods. */
 export async function runDailyBilling() {
   const today = todayIST();
   const log: string[] = [];
   const agency = await getAgency();
+  const online = razorpayOn(agency);
+  const offsets = [...agency.reminder_days].sort((a, b) => a - b); // days relative to the due date
 
   // 1. Dated milestones that are due, on accepted proposals.
   const due = await db().from("proposal_items")
@@ -380,32 +456,37 @@ export async function runDailyBilling() {
     }
   }
 
-  // 2. Unpaid invoices: retry missing payment links, mark overdue, send reminders.
+  // 2. Recurring services.
+  try { log.push(...await runRecurring(agency, today)); }
+  catch (e) { await alertAgency(`Recurring billing failed: ${(e as Error).message}`); }
+
+  // 3. Unpaid invoices: retry missing payment links, mark overdue, send reminders.
   const open = await db().from("invoices").select("*").in("status", ["issued", "overdue"]);
   if (open.error) throw new Error(open.error.message);
   for (let inv of (open.data ?? []) as Invoice[]) {
     try {
       const client = await getClient(inv.client_id);
-      if (!inv.payment_link_url && process.env.RAZORPAY_KEY_ID) {
+      if (!inv.payment_link_url && online) {
         // A failed link shouldn't stop reminders; the next run retries it.
         try { inv = await attachPaymentLink(inv, client); } catch (e) { log.push(`pay link failed for ${inv.number}: ${(e as Error).message}`); }
       }
       if (!inv.due_date) continue;
-      if (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing") continue;
+      if (online && (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing")) continue;
 
       const late = daysBetween(inv.due_date, today);
       if (late > 0 && inv.status === "issued") {
         await db().from("invoices").update({ status: "overdue" }).eq("id", inv.id);
       }
-      const nextOffset = REMINDER_OFFSETS[inv.reminders_sent];
+      // How many reminders should have gone by now. If some were missed (no email address yet), send one, not all of them.
+      const dueCount = offsets.filter((o) => late >= o).length;
       const sentToday = inv.last_reminder_at && inv.last_reminder_at.slice(0, 10) === today;
-      if (nextOffset !== undefined && late >= nextOffset && !sentToday) {
-        const t = templates.reminder(agency.legal_name, client.name, inv.number!, balanceOf(inv), inv.due_date, late, inv.payment_link_url, invoiceUrl(inv.token));
-        await sendEmail(client.email, t.subject, t.html);
-        await db().from("invoices").update({ reminders_sent: inv.reminders_sent + 1, last_reminder_at: new Date().toISOString() }).eq("id", inv.id);
+      if (dueCount > inv.reminders_sent && !sentToday) {
+        const problem = await emailInvoice(agency, client, inv, true);
+        if (problem) { log.push(`no reminder for ${inv.number}: ${problem}`); continue; }
+        await db().from("invoices").update({ reminders_sent: dueCount, last_reminder_at: new Date().toISOString() }).eq("id", inv.id);
         log.push(`reminded ${inv.number} (${late}d)`);
-        if (inv.reminders_sent + 1 === REMINDER_OFFSETS.length) {
-          await alertAgency(`${inv.number} (${displayName(client)}) is ${late} days overdue after all automatic reminders. Time for a call.`);
+        if (dueCount === offsets.length && late > 0) {
+          await alertAgency(`${inv.number} (${displayName(client)}) is ${plural(late, "day")} overdue after all automatic reminders. Time for a call.`);
         }
       }
     } catch (e) {
@@ -413,10 +494,10 @@ export async function runDailyBilling() {
     }
   }
 
-  // 3. Charge saved payment methods whose 24-hour notice has passed.
-  log.push(...await runAutocharges(today));
+  // 4. Charge saved payment methods whose 24-hour notice has passed.
+  if (online) log.push(...await runAutocharges(today));
 
-  // 4. Nudge clients who haven't accepted a sent proposal.
+  // 5. Nudge clients who haven't accepted a sent proposal.
   log.push(...await remindProposals(agency));
   return log;
 }
@@ -439,7 +520,7 @@ async function remindProposals(agency: Agency): Promise<string[]> {
       if (age < next || sentToday) continue;
       const c = p.clients as Client;
       const t = templates.proposalReminder(agency.legal_name, c.name, p.title, proposalUrl(p.token), age);
-      await sendEmail(c.email, t.subject, t.html);
+      if (!await sendEmail(c.email, t.subject, t.html)) continue;
       await db().from("proposals").update({ reminders_sent: (p.reminders_sent ?? 0) + 1, last_reminder_at: new Date().toISOString() }).eq("id", p.id);
       log.push(`proposal reminder: ${p.title} (${age}d)`);
       if ((p.reminders_sent ?? 0) + 1 === PROPOSAL_REMINDER_DAYS.length) {
@@ -496,14 +577,15 @@ export async function recordOfflinePayment(invoiceId: string, p: OfflinePayment,
   if (opts.emailReceipt !== false && p.method !== "tds") {
     const received = p.amountPaise ?? inv.total_paise;
     const t = templates.receipt(agency.legal_name, client.name, inv.number!, received, invoiceUrl(inv.token), balanceOf(inv));
-    await sendEmail(client.email, t.subject, t.html);
+    // The payment is already recorded, so a receipt that fails to send must not undo or hide it.
+    await sendEmail(client.email, t.subject, t.html).catch((e) => alertAgency(`${inv.number}: payment recorded but the receipt wasn't emailed: ${(e as Error).message}`));
   }
   return true;
 }
 
 /** Gives a client their own Smart Collect bank account + UPI ID. Safe to call repeatedly. */
 export async function ensureVirtualAccount(client: Client): Promise<Client> {
-  if (client.va_id || !smartCollectEnabled()) return client;
+  if (client.va_id || !smartCollectEnabled() || !razorpayOn(await getAgency())) return client;
   const customerId = client.razorpay_customer_id ??
     (await createCustomer({ name: displayName(client), email: client.email, contact: client.phone })).id;
   const va = await createVirtualAccount({
@@ -685,6 +767,7 @@ export async function handleTokenEvent(event: string, tokenId: string) {
  * pre-debit notice. The daily job charges it once the notice period has passed.
  */
 export async function scheduleAutocharge(invoiceId: string): Promise<string | null> {
+  if (!razorpayOn(await getAgency())) return "Razorpay is switched off in Settings.";
   const inv = must(await db().from("invoices").select("*").eq("id", invoiceId).single(), "invoice") as Invoice;
   if (!["issued", "overdue"].includes(inv.status)) return "This invoice isn't open.";
   if (inv.autocharge_status === "scheduled" || inv.autocharge_status === "processing") return "A charge is already scheduled.";

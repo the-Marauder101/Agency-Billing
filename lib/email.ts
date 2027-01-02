@@ -4,23 +4,31 @@ import { inr, fmtDate } from "./money";
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-export async function sendEmail(to: string | null | undefined, subject: string, html: string): Promise<void> {
+export const emailConfigured = () => !!process.env.RESEND_API_KEY && !!process.env.EMAIL_FROM;
+
+/** Returns false when nothing was sent because there is no address or no email service. Throws if sending fails. */
+export async function sendEmail(to: string | null | undefined, subject: string, html: string, replyTo?: string | null): Promise<boolean> {
   if (!to) {
     console.warn(`[email skipped: client has no email] subject=${subject}`);
-    return;
+    return false;
   }
   const key = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
   if (!key || !from) {
     console.warn(`[email skipped: RESEND not configured] to=${to} subject=${subject}`);
-    return;
+    return false;
   }
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to: [to], subject, html }),
-  });
-  if (!res.ok) throw new Error(`Email to ${to} failed: ${res.status} ${await res.text()}`);
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to: [to], subject, html, ...(replyTo ? { reply_to: replyTo } : {}) }),
+    });
+    if (res.ok) return true;
+    // The monthly run sends many at once and can hit Resend's per-second limit.
+    if (res.status !== 429 || attempt === 4) throw new Error(`Email to ${to} failed: ${res.status} ${await res.text()}`);
+    await new Promise((r) => setTimeout(r, attempt * 1000));
+  }
 }
 
 function layout(agency: string, body: string) {
@@ -33,6 +41,23 @@ function button(href: string, label: string) {
   return `<p><a href="${href}" style="display:inline-block;background:#111827;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">${esc(label)}</a></p>`;
 }
 
+export type HowToPay = { number: string; balancePaise: number; viewUrl: string; payUrl: string | null; vpa: string | null; payee: string; bank: string | null };
+
+/** The ways to pay, written out in the email: pay link (if Razorpay is on), UPI ID and bank details. */
+function howToPay(p: HowToPay) {
+  const row = (label: string, value: string) =>
+    `<tr><td style="padding:6px 16px 6px 0;color:#6b7280;vertical-align:top;white-space:nowrap">${label}</td><td style="padding:6px 0">${value}</td></tr>`;
+  const direct = p.vpa || p.bank
+    ? `<table style="border-collapse:collapse;margin:16px 0;font-size:15px">
+        ${row("Amount", `<b>${inr(p.balancePaise)}</b>`)}
+        ${p.vpa ? row("UPI ID", `<b>${esc(p.vpa)}</b><br><span style="color:#6b7280;font-size:13px">${esc(p.payee)}</span>`) : ""}
+        ${p.bank ? row("Bank transfer", esc(p.bank).replace(/\r?\n/g, "<br>")) : ""}
+        ${row("Reference", `<b>${esc(p.number)}</b> (please add this to the payment note)`)}
+      </table>` : "";
+  return `${p.payUrl ? button(p.payUrl, "Pay now (UPI / card / netbanking)") : ""}${direct}
+    ${p.payUrl ? `<p><a href="${p.viewUrl}">View / download invoice</a></p>` : button(p.viewUrl, p.vpa ? "View invoice and UPI QR code" : "View invoice")}`;
+}
+
 export const templates = {
   proposal(agency: string, clientName: string, title: string, url: string) {
     return {
@@ -42,13 +67,12 @@ export const templates = {
         ${button(url, "Review & accept proposal")}`),
     };
   },
-  invoice(agency: string, clientName: string, number: string, totalPaise: number, due: string | null, viewUrl: string, payUrl: string | null) {
+  invoice(agency: string, clientName: string, due: string | null, pay: HowToPay) {
     return {
-      subject: `Invoice ${number} – ${inr(totalPaise)}`,
+      subject: `Invoice ${pay.number} – ${inr(pay.balancePaise)}`,
       html: layout(agency, `<p>Hi ${esc(clientName)},</p>
-        <p>Invoice <b>${esc(number)}</b> for <b>${inr(totalPaise)}</b> is ready${due ? `, due ${fmtDate(due)}` : ""}.</p>
-        ${payUrl ? button(payUrl, "Pay now (UPI / card / netbanking)") : ""}
-        <p><a href="${viewUrl}">View / download invoice</a></p>`),
+        <p>Invoice <b>${esc(pay.number)}</b> for <b>${inr(pay.balancePaise)}</b> is ready${due ? `, due ${fmtDate(due)}` : ""}.</p>
+        ${howToPay(pay)}`),
     };
   },
   receipt(agency: string, clientName: string, number: string, totalPaise: number, viewUrl: string, balancePaise = 0) {
@@ -56,17 +80,17 @@ export const templates = {
       subject: `Payment received – ${number}`,
       html: layout(agency, `<p>Hi ${esc(clientName)},</p>
         <p>Thanks! We've received <b>${inr(totalPaise)}</b> against invoice <b>${esc(number)}</b>.${balancePaise > 0 ? ` The balance due is <b>${inr(balancePaise)}</b>.` : ""}</p>
-        <p><a href="${viewUrl}">View / download tax invoice</a></p>`),
+        <p><a href="${viewUrl}">View / download invoice</a></p>`),
     };
   },
-  reminder(agency: string, clientName: string, number: string, totalPaise: number, due: string | null, overdueDays: number, payUrl: string | null, viewUrl: string) {
+  reminder(agency: string, clientName: string, due: string | null, overdueDays: number, pay: HowToPay) {
     const when = overdueDays > 0 ? `was due ${overdueDays} day${overdueDays === 1 ? "" : "s"} ago` : `is due ${fmtDate(due)}`;
     return {
-      subject: `${overdueDays > 0 ? "Overdue" : "Reminder"}: invoice ${number} – ${inr(totalPaise)}`,
+      subject: `${overdueDays > 0 ? "Overdue" : "Reminder"}: invoice ${pay.number} – ${inr(pay.balancePaise)}`,
       html: layout(agency, `<p>Hi ${esc(clientName)},</p>
-        <p>A friendly reminder that invoice <b>${esc(number)}</b> for <b>${inr(totalPaise)}</b> ${when}.</p>
-        ${payUrl ? button(payUrl, "Pay now") : ""}
-        <p><a href="${viewUrl}">View invoice</a></p>`),
+        <p>A friendly reminder that invoice <b>${esc(pay.number)}</b> for <b>${inr(pay.balancePaise)}</b> ${when}.</p>
+        ${howToPay(pay)}
+        <p style="color:#6b7280;font-size:14px">Already paid? Please reply with the payment reference (UTR) and we'll update our records.</p>`),
     };
   },
   autopay(agency: string, clientName: string, description: string, monthlyPaise: number, months: number, url: string) {

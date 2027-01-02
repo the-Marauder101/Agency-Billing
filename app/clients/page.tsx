@@ -3,6 +3,7 @@ import Shell, { PageHeader, Pill } from "@/components/Shell";
 import { db, getAgency, type Mandate, type Client } from "@/lib/db";
 import { STATES } from "@/lib/gst";
 import { inr, fmtDate, balanceOf } from "@/lib/money";
+import { razorpayOn } from "@/lib/razorpay";
 import { mandateLabel } from "@/lib/billing";
 import { createClientAction } from "@/lib/actions";
 
@@ -35,6 +36,8 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
   const n = (s: string) => ((clients ?? []) as Client[]).filter((c) => s === "all" || c.status === s).length;
   const mrr = (cs ?? []).filter((x) => x.status === "active").reduce((s, x) => s + (x.billing_cycle === "monthly" ? x.price_paise : x.billing_cycle === "quarterly" ? x.price_paise / 3 : 0), 0);
 
+  const razorpay = razorpayOn(agency);
+
   return (
     <Shell>
       <PageHeader title="Clients" sub={<><span className="num">{inr(Math.round(mrr))}</span> a month before GST</>}
@@ -44,7 +47,7 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
       </div>
       <div className="card flush">
         <table>
-          <thead><tr><th>Client</th><th>Services</th><th>Payment method</th><th className="r">Outstanding</th><th>Last paid</th></tr></thead>
+          <thead><tr><th>Client</th><th>Services</th>{razorpay && <th>Payment method</th>}<th className="r">Outstanding</th><th>Last paid</th></tr></thead>
           <tbody>
             {list.map((c) => {
               const s = stat.get(c.id), m = mandateOf.get(c.id), p = plan(c.id);
@@ -53,7 +56,7 @@ export default async function Clients({ searchParams }: { searchParams: Promise<
                   <td><Link href={`/clients/${c.id}`}><b>{c.company || c.name}</b></Link>
                     <div className="muted">{c.company && c.name !== c.company ? `${c.name} · ` : ""}{c.email ?? <span style={{ color: "var(--warn)" }}>no email</span>}</div></td>
                   <td>{p.length ? p.map((x, i) => <div key={i} className="num" style={{ opacity: x.status === "paused" ? .55 : 1 }}>{inr(x.price_paise)}<span className="muted"> / {x.billing_cycle === "quarterly" ? "qtr" : x.billing_cycle === "monthly" ? "mo" : "one-off"}{x.status === "paused" ? " · paused" : ""}</span></div>) : <span className="muted">—</span>}</td>
-                  <td>{m ? <><Pill s={m.status} /><div className="muted">{mandateLabel(m)}</div></> : <span className="muted">None</span>}</td>
+                  {razorpay && <td>{m ? <><Pill s={m.status} /><div className="muted">{mandateLabel(m)}</div></> : <span className="muted">None</span>}</td>}
                   <td className="r num">{inr(s?.outstanding ?? 0)}{(s?.overdue ?? 0) > 0 && <div style={{ color: "var(--bad)", fontSize: 12.5 }}>{inr(s!.overdue)} overdue</div>}</td>
                   <td>{fmtDate(s?.lastPaid ?? null)}</td>
                 </tr>

@@ -94,6 +94,9 @@ export function verifyWebhookSignature(rawBody: string, signature: string | null
 // ---------- Smart Collect (bank transfer / UPI to a per-client account) ----------
 
 /** True once Razorpay has enabled Smart Collect on the account and you've set the env flag. */
+/** Razorpay is used only when it is switched on in Settings and its keys are set. */
+export const razorpayOn = (a: { razorpay_enabled: boolean }) => a.razorpay_enabled && !!process.env.RAZORPAY_KEY_ID;
+
 export const smartCollectEnabled = () => process.env.RAZORPAY_SMART_COLLECT === "on";
 
 /** Creates (or returns the existing) Razorpay customer for this email/contact. */
