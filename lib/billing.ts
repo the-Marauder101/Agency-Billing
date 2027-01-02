@@ -7,6 +7,7 @@ import {
   createRegistrationLink, createOrder, createRecurringPayment,
 } from "./razorpay";
 import { sendEmail, templates } from "./email";
+import { postRecurringExpenses } from "./expenses";
 import { todayIST, addDays, daysBetween, balanceOf } from "./money";
 
 const APP_URL = () => (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
@@ -418,6 +419,14 @@ export async function runDailyBilling() {
 
   // 4. Nudge clients who haven't accepted a sent proposal.
   log.push(...await remindProposals(agency));
+
+  // 5. Add repeating costs whose date has come.
+  try {
+    const added = await postRecurringExpenses(today);
+    if (added) log.push(`added ${added} repeating expenses`);
+  } catch (e) {
+    await alertAgency(`Repeating expenses were not added: ${(e as Error).message}`);
+  }
   return log;
 }
 

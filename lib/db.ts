@@ -76,3 +76,31 @@ export type ClientService = {
 export type InvoiceLine = { id?: string; description: string; sac_code: string | null; amount_paise: number; quantity?: number; service_id?: string | null; position?: number };
 export type InvoicePayment = { id: string; invoice_id: string; amount_paise: number; method: string; reference: string | null; paid_at: string };
 export type TeamMember = { id: string; login_id: string; name: string; active: boolean; last_login_at: string | null };
+
+export type ExpenseCategory = { id: string; name: string; is_cost: boolean; active: boolean };
+export type RecurringExpense = {
+  id: string; category_id: string; vendor: string; description: string | null; amount_paise: number; gst_paise: number;
+  client_id: string | null; every_months: 1 | 3 | 12; day_of_month: number; start_period: string; end_period: string | null;
+  auto_paid: boolean; active: boolean; posted_through: string | null;
+};
+export type Expense = {
+  id: string; spent_on: string; category_id: string; vendor: string; description: string | null; amount_paise: number; gst_paise: number;
+  client_id: string | null; paid_on: string | null; method: string | null; reference: string | null; recurring_id: string | null; period: string | null;
+};
+export type Employee = { id: string; name: string; role: string | null; monthly_paise: number; joined_on: string | null; left_on: string | null };
+export type PayrollEntry = {
+  id: string; employee_id: string; period: string; salary_paise: number; bonus_paise: number; deductions_paise: number; employer_paise: number;
+  paid_on: string | null; method: string | null; reference: string | null; notes: string | null;
+};
+
+/** Every row of a query, past Supabase's 1,000-row limit. `page` must order by something unique. */
+export async function fetchAll<T>(what: string, page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const res = await page(from, from + 999);
+    if (res.error) throw new Error(`${what}: ${res.error.message}`);
+    const batch = (res.data ?? []) as T[];
+    rows.push(...batch);
+    if (batch.length < 1000) return rows;
+  }
+}

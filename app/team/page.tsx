@@ -18,7 +18,7 @@ export default async function Team({ searchParams }: { searchParams: Promise<{ r
   const resetting = members.find((m) => m.id === reset && m.active);
   return (
     <Shell>
-      <PageHeader title="Team" sub="Everyone here can see and change all clients, invoices and settings. Only the main admin can manage this page." />
+      <PageHeader title="Team" sub="Everyone here can see and change all clients, invoices and settings. Only the main admin can see this page, expenses, payroll and reports." />
       <Flash msg={msg} />
       <TeamForm key={resetting?.id ?? "add"} member={resetting} />
       <div className="card flush">

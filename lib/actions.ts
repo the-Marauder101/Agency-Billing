@@ -2,8 +2,8 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db, must, getAgency, type Client, type Invoice } from "./db";
-import { OWNER_LOGIN, type SessionUser } from "./auth";
-import { currentUser } from "./session";
+import { OWNER_LOGIN } from "./auth";
+import { requireAdmin, requireOwner } from "./session";
 import { hashPassword } from "./password";
 import { toPaise, balanceOf, plural } from "./money";
 import { clientState } from "./gst";
@@ -15,18 +15,6 @@ import {
 } from "./billing";
 import { readStatement, suggestMatches, type Suggestion } from "./reconcile";
 import { todayIST } from "./money";
-
-/** Server actions can be POSTed from any URL, so each one checks the session itself. */
-async function requireAdmin(): Promise<SessionUser> {
-  const user = await currentUser();
-  if (!user) throw new Error("Not signed in");
-  return user;
-}
-
-/** Managing logins is for the main admin only, so a member can't add accounts or change someone's password. */
-async function requireOwner() {
-  if (!(await requireAdmin()).owner) throw new Error("Only the main admin can manage the team");
-}
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const opt = (f: FormData, k: string) => str(f, k) || null;
