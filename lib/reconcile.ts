@@ -6,8 +6,18 @@
  */
 
 export type StatementCredit = { row: number; date: string; amountPaise: number; narration: string; reference: string };
-export type OpenInvoice = { id: string; number: string; balance_paise: number; client_name: string; due_date: string | null };
-export type Suggestion = { credit: StatementCredit; invoice: OpenInvoice; confidence: "number" | "amount+name" | "amount" };
+export type OpenInvoice = { id: string; number: string; balance_paise: number; subtotal_paise: number; part_paid: boolean; client_name: string; due_date: string | null };
+export type Suggestion = {
+  credit: StatementCredit; invoice: OpenInvoice; tdsPaise: number;  // TDS to record along with the credit
+  confidence: "number" | "amount+name" | "tds" | "part" | "amount";
+};
+
+/** What is stored as the payment reference; a credit without a UTR gets one built from its own details. */
+export const referenceOf = (c: StatementCredit) =>
+  c.reference || `stmt:${c.date}:${c.amountPaise}:${c.narration.replace(/[^A-Za-z0-9]/g, "").slice(0, 30)}`;
+
+/** Usual TDS rates on agency work: professional fees 10%, technical services and contracts 2%, contracts to individuals 1%. */
+const TDS_RATES = [10, 2, 1];
 
 /** Minimal RFC 4180 CSV parser (quotes, escaped quotes, CRLF). */
 export function parseCsv(text: string): string[][] {
@@ -30,7 +40,6 @@ export function parseCsv(text: string): string[][] {
   return rows.map((r) => r.map((c) => c.trim())).filter((r) => r.some((c) => c));
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const findCol = (header: string[], ...patterns: RegExp[]) =>
   header.findIndex((h) => patterns.some((p) => p.test(h.toLowerCase())));
 
@@ -96,28 +105,51 @@ function mentionsClient(narration: string, clientName: string): boolean {
   return clientName.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length >= 4 && !stop.has(w) && n.includes(w));
 }
 
+/** True if the narration contains the invoice number, whatever the bank did to its punctuation. */
+function mentionsNumber(narration: string, number: string): boolean {
+  const parts = number.toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+  if (parts.join("").length < 5) return false; // "12" turns up in any narration
+  return new RegExp(`(?<!\\d)${parts.join("[^a-z0-9]*")}(?!\\d)`).test(narration.toLowerCase());
+}
+
+/** TDS that explains why a credit is short of the invoice, or 0. Clients deduct it on the pre-GST value, rounded to a rupee. */
+function tdsShortfall(c: StatementCredit, i: OpenInvoice): number {
+  const short = i.balance_paise - c.amountPaise;
+  return !i.part_paid && short > 0 && TDS_RATES.some((r) => Math.abs((i.subtotal_paise * r) / 100 - short) < 100) ? short : 0;
+}
+
 /**
  * Suggest at most one invoice per credit and one credit per invoice, strongest evidence first:
- * 1. narration contains the invoice number (ignoring punctuation), any amount ≥ total
+ * 1. exact amount, and the narration contains the invoice number (ignoring punctuation)
  * 2. exact amount, and the narration names the client
- * 3. exact amount, and only one open invoice has that amount
+ * 3. the amount less TDS at a usual rate, and the narration has the number or the client's name
+ * 4. a smaller amount with the invoice number: a part payment
+ * 5. exact amount, and only one open invoice has that amount
  */
 export function suggestMatches(credits: StatementCredit[], invoices: OpenInvoice[]): Suggestion[] {
   const out: Suggestion[] = [];
   const usedInv = new Set<string>(), usedCredit = new Set<number>();
-  const take = (credit: StatementCredit, invoice: OpenInvoice, confidence: Suggestion["confidence"]) => {
-    out.push({ credit, invoice, confidence }); usedInv.add(invoice.id); usedCredit.add(credit.row);
+  const take = (credit: StatementCredit, invoice: OpenInvoice, confidence: Suggestion["confidence"], tdsPaise = 0) => {
+    out.push({ credit, invoice, confidence, tdsPaise }); usedInv.add(invoice.id); usedCredit.add(credit.row);
   };
   const free = () => invoices.filter((i) => !usedInv.has(i.id));
 
   for (const c of credits) {
-    const n = norm(c.narration);
-    const inv = free().find((i) => n.includes(norm(i.number)) && c.amountPaise === i.balance_paise);
+    const inv = free().find((i) => mentionsNumber(c.narration, i.number) && c.amountPaise === i.balance_paise);
     if (inv) take(c, inv, "number");
   }
   for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
     const same = free().filter((i) => i.balance_paise === c.amountPaise && mentionsClient(c.narration, i.client_name));
     if (same.length) take(c, same.sort((a, b) => (a.due_date ?? "").localeCompare(b.due_date ?? ""))[0], "amount+name");
+  }
+  for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
+    const short = free().filter((i) => tdsShortfall(c, i) && (mentionsNumber(c.narration, i.number) || mentionsClient(c.narration, i.client_name)));
+    const inv = short.find((i) => mentionsNumber(c.narration, i.number)) ?? short[0];
+    if (inv) take(c, inv, "tds", tdsShortfall(c, inv));
+  }
+  for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
+    const inv = free().find((i) => mentionsNumber(c.narration, i.number) && c.amountPaise < i.balance_paise);
+    if (inv) take(c, inv, "part");
   }
   for (const c of credits.filter((c) => !usedCredit.has(c.row))) {
     const same = free().filter((i) => i.balance_paise === c.amountPaise);

@@ -1,11 +1,12 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
 import LinesEditor from "@/components/LinesEditor";
-import { db, type Invoice, type Client, type InvoicePayment } from "@/lib/db";
-import { inr, fmtDate, balanceOf, lineQty, plural } from "@/lib/money";
+import { db, getAgency, type Invoice, type Client, type InvoicePayment } from "@/lib/db";
+import { inr, fmtDate, balanceOf, lineQty } from "@/lib/money";
 import { EXPORT_STATE } from "@/lib/gst";
+import { razorpayOn } from "@/lib/razorpay";
 import { editorData } from "@/lib/invoice-ui";
-import { saveDraftAction, deleteDraftAction, markInvoicePaidManually, scheduleAutochargeAction, retryPaymentLink } from "@/lib/actions";
+import { saveDraftAction, deleteDraftAction, markInvoicePaidManually, scheduleAutochargeAction, retryPaymentLink, emailInvoiceAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
 
@@ -45,12 +46,14 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
             <label>Note on invoice</label><textarea name="notes" rows={2} defaultValue={inv.notes ?? ""} />
           </div>
           <div className="card">
+            {d.razorpay ? <>
             <label style={{ marginTop: 0 }}>When issued, collect payment by</label>
             <select name="collect" defaultValue={d.onFile.has(inv.client_id) ? "autocharge" : "request"}>
               <option value="request">Payment request: email with a pay link</option>
               <option value="autocharge">Charge the saved payment method (notified now, charged in 2 days)</option>
               <option value="none">Just email the invoice (bank transfer / UPI QR)</option>
             </select>
+            </> : <p className="muted" style={{ margin: 0 }}>When issued, the client is emailed the invoice with your UPI ID and bank details.</p>}
             {!inv.clients.email && <p className="notice" style={{ marginTop: 12 }}>{clientName} has no email yet, so issuing won&apos;t send anything. <Link href={`/clients/${inv.client_id}`}>Add an email</Link></p>}
             <div className="form-actions">
               <button name="intent" value="save" className="secondary">Save draft</button>
@@ -65,6 +68,7 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
 
   const payments = [...inv.invoice_payments].sort((a, b) => a.paid_at.localeCompare(b.paid_at));
   const open = inv.status === "issued" || inv.status === "overdue";
+  const razorpay = razorpayOn(await getAgency());
   return (
     <Shell>
       <PageHeader crumb={<Link href="/invoices">← Invoices</Link>} title={<>{inv.number} <Pill s={inv.status} /></>}
@@ -94,12 +98,15 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
             <p className="success" style={{ margin: 0 }}>Paid {fmtDate(inv.paid_at)}{inv.payment_method ? ` by ${inv.payment_method.replace(/_/g, " ").toUpperCase()}` : ""}{inv.payment_reference ? ` · ref ${inv.payment_reference}` : ""}</p>
           ) : (
             <>
-              {inv.autocharge_status && <p className={inv.autocharge_status === "failed" ? "error" : "notice"} style={{ margin: 0 }}>Auto-charge {inv.autocharge_status}{inv.autocharge_status === "scheduled" ? ` for ${fmtDate(inv.autocharge_on)}` : ""}</p>}
-              {inv.payment_link_url ? <p style={{ margin: 0 }}>Pay link: <a href={inv.payment_link_url} target="_blank">{inv.payment_link_url}</a></p>
+              {razorpay && inv.autocharge_status && <p className={inv.autocharge_status === "failed" ? "error" : "notice"} style={{ margin: 0 }}>Auto-charge {inv.autocharge_status}{inv.autocharge_status === "scheduled" ? ` for ${fmtDate(inv.autocharge_on)}` : ""}</p>}
+              {!razorpay ? null : inv.payment_link_url ? <p style={{ margin: 0 }}>Pay link: <a href={inv.payment_link_url} target="_blank">{inv.payment_link_url}</a></p>
                 : inv.place_of_supply === EXPORT_STATE ? <p className="muted" style={{ margin: 0 }}>Client outside India: no Razorpay link. Put your transfer details (e.g. Payoneer) in the invoice note.</p>
                 : <form action={retryPaymentLink}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">Create pay link</button></form>}
-              {inv.reminders_sent > 0 && <p className="muted" style={{ margin: 0 }}>{plural(inv.reminders_sent, "reminder")} sent</p>}
-              {open && inv.autocharge_status !== "scheduled" && inv.autocharge_status !== "processing" && (
+              <p className="muted" style={{ margin: 0 }}>{inv.emailed_at ? `Last emailed ${fmtDate(inv.emailed_at)}` : "Not emailed to the client yet"}{inv.last_reminder_at ? ` · last automatic reminder ${fmtDate(inv.last_reminder_at)}` : ""}</p>
+              {open && (inv.clients.email
+                ? <form action={emailInvoiceAction}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">{inv.emailed_at ? "Send a reminder now" : "Email invoice"}</button></form>
+                : <p className="notice" style={{ margin: 0 }}>{clientName} has no email, so reminders can&apos;t be sent. <Link href={`/clients/${inv.client_id}`}>Add an email</Link></p>)}
+              {open && razorpay && inv.autocharge_status !== "scheduled" && inv.autocharge_status !== "processing" && (
                 <form action={scheduleAutochargeAction}><input type="hidden" name="id" value={inv.id} /><button className="secondary sm">Charge saved method</button></form>
               )}
               {open && (

@@ -17,7 +17,10 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 ## Invariants
 - One codebase, one deployment per business (own Vercel project, Supabase database and env vars; see README "Adding another business"). Never hard-code or branch on a business: differences go in `agency_settings` or an env var. Migrations must be run on every business's database.
 - Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY), assigned when an invoice is issued. Never delete an issued invoice; drafts (`status='draft'`, no number) are editable and deletable.
-- Clients may have no email (imported); `sendEmail` skips a null address, so nothing is sent to them.
+- The number format is `agency_settings.invoice_number_format` (`{SEQ}`, `{FY}`, `{FY4}`), set only by `set_invoice_numbering()`. `lib/numbering.ts` mirrors it for the UI; change both together.
+- Razorpay is a switch: check `razorpayOn(agency)`, never the env key. When off, nothing may need Razorpay; emails and invoices use `payTo()` (UPI ID + bank details).
+- The daily job's `runRecurring` drafts or sends recurring services (`recurring_mode`, `billing_day`). `client_services.service_id` can be null (from a proposal or custom); show `serviceName()`.
+- Clients may have no email (imported); `sendEmail` returns false when nothing was sent, and a reminder counts only if it went out.
 - `client_services` holds each client's price per service; "Draft this month's bills" (`draftThisMonth`) creates drafts once per period via `last_billed_period`.
 - Milestones are billed exactly once: `issueMilestone` claims the row with `billed=false → true` before creating the invoice.
 - Retainer invoices are created on `subscription.charged`, deduped by `razorpay_payment_id`.

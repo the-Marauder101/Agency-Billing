@@ -6,20 +6,23 @@ Proposal → client accepts online → billing runs on its own.
 |---|---|
 | You create a proposal | Scope, terms, monthly retainers and one-off milestones |
 | Client opens the link and accepts | Name + tick box, timestamp, IP and browser recorded as e-acceptance |
-| Milestone "on acceptance" | GST invoice numbered (INV/26-27/0001), Razorpay payment link created, emailed |
+| Milestone "on acceptance" | Invoice numbered and emailed with your UPI ID and bank details (plus a pay link if Razorpay is on) |
 | Milestone "on a date" | Daily job issues the invoice on that date |
-| Monthly retainer | Razorpay subscription created; client approves UPI Autopay / card / e-mandate once; charged every month |
+| Monthly retainer | Becomes a recurring service on the client, invoiced each month for the agreed number of months |
+| Monthly retainer (Razorpay on) | Razorpay subscription created; client approves UPI Autopay / card / e-mandate once; charged every month |
 | Every retainer charge | Paid GST tax invoice created and emailed as a receipt |
 | Payment link paid | Invoice marked paid via webhook, receipt emailed |
-| Unpaid invoices | Reminders 2 days before due, then 1, 7 and 14 days late; status → overdue; you're alerted after the last one |
+| Unpaid invoices | Reminders with your UPI ID and bank details, by default 2 days before due, then 1, 7 and 14 days late (change the days in Settings); status → overdue; you're alerted after the last one |
 | Failed / cancelled autopay | You get an email alert |
-| Client pays by UPI QR / bank transfer | Every invoice shows a UPI QR and bank details. Upload your bank statement CSV on **Reconcile** to match and mark them paid, or use **Mark paid** with the UTR |
+| Client pays by UPI QR / bank transfer | Every invoice shows a UPI QR and bank details. Upload your bank statement CSV on **Reconcile** to match them, including part payments and amounts short by TDS, or use **Mark paid** with the UTR |
 | Part payment or TDS | **Record payment** takes any amount up to the balance; the pay link is replaced with one for what is left, and the invoice closes when nothing is owed |
 | Payment method on file | Client saves a bank e-mandate or card once (on proposal acceptance, or when you click **Request payment method**); shows on the client row |
 | Standalone invoice | **Invoices → New invoice**: send a payment request (pay link) or charge the saved method |
 | Charge saved method | Client gets a pre-debit email at once; the daily job charges it 2 days later (RBI: ≥24h notice); failure → client gets a pay link, you get an alert |
 | Services & prices | **Services** lists what you sell; each client has its own price per service on their page |
-| Monthly billing | **Draft this month's bills** creates a draft per active client service; edit, then **Issue & send** |
+| Recurring invoices | From the billing day in Settings, the daily job drafts them for review, or issues and emails them. Clients with no email stay drafts |
+| Invoice numbers | **Settings → Invoice numbers**: type the next number as it should print (`1`, `VBOG/26-27/0045`); the rest follow from it |
+| Monthly billing by hand | **Draft this month's bills** creates a draft per active client service; edit, then **Issue & send** |
 | Proposal not accepted | Reminders 3, 7 and 14 days after sending; you're alerted after the last |
 | Team logins | **Team** (main admin only): give each person an ID and password, reset it, or remove their access, which signs them out at once |
 | Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
@@ -35,7 +38,8 @@ Stack: Next.js 15 (App Router) on Vercel · Supabase Postgres · Razorpay · Res
 2. SQL Editor → paste `supabase/schema.sql` → Run.
 3. Project Settings → API → copy the **URL** and the **service_role** key.
 
-## 2. Razorpay (KYC can take a few days – start now)
+## 2. Razorpay (optional)
+Off by default: clients pay straight to your UPI ID or bank account. To use it, set the keys below and tick Razorpay in Settings → Getting paid. KYC can take a few days.
 1. Sign up at razorpay.com and complete KYC (PAN, GST, bank account, website/business proof).
 2. Ask Razorpay support to enable **Subscriptions** and **Payment Links** on your account if they aren't already.
 3. Switch to **Test mode** first. Account & Settings → API Keys → generate `rzp_test_…` keys.
@@ -92,7 +96,7 @@ When the code changes, run the new file in `supabase/migrations/` on **every** b
 ## Things to confirm with your CA
 - **SAC code**: default is `998361` (advertising services) – change per service in Settings or per line item.
 - **GST rate**: 18% default. Same state → CGST+SGST, other state → IGST. Leave GSTIN blank if unregistered.
-- **Invoice numbers** are sequential per financial year and never reused, as GST requires.
+- **Invoice numbers** are sequential and never reused, as GST requires. With the financial year in the format they restart at 1 each April; without it they never restart.
 
 ## Known gaps (good next tasks for Claude Code)
 - **TDS certificates**: TDS is recorded per invoice (Record payment → TDS deducted), but not matched to Form 16A / 26AS.
