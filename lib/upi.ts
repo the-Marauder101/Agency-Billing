@@ -1,5 +1,24 @@
 import "server-only";
 import QRCode from "qrcode";
+import type { Agency, Client } from "./db";
+import { EXPORT_STATE } from "./gst";
+import { razorpayOn } from "./razorpay";
+
+/**
+ * Where a client sends money directly: their own Smart Collect account if they have one,
+ * otherwise the agency's UPI ID and bank details. Clients abroad can't use UPI.
+ */
+export function payTo(a: Agency, c: Client, placeOfSupply: string | null): { vpa: string | null; bank: string | null; dedicated: boolean } {
+  const own = razorpayOn(a);
+  const dedicated = own && !!c.va_account_number;
+  return {
+    vpa: placeOfSupply === EXPORT_STATE ? null : (own && c.va_vpa) || a.upi_id || null,
+    bank: dedicated
+      ? `Account name: ${a.legal_name}\nAccount no: ${c.va_account_number}\nIFSC: ${c.va_ifsc}${c.va_bank_name ? ` (${c.va_bank_name})` : ""}`
+      : a.bank_details || null,
+    dedicated,
+  };
+}
 
 /**
  * UPI deep link (NPCI "upi://pay" format). Any UPI app (GPay, PhonePe, Paytm, bank apps)

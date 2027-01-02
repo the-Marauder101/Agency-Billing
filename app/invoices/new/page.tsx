@@ -2,7 +2,7 @@ import Link from "next/link";
 import Shell, { PageHeader } from "@/components/Shell";
 import LinesEditor from "@/components/LinesEditor";
 import { createStandaloneInvoiceAction } from "@/lib/actions";
-import { editorData } from "@/lib/invoice-ui";
+import { editorData, peekInvoiceNumber } from "@/lib/invoice-ui";
 
 export const dynamic = "force-dynamic";
 
@@ -15,12 +15,12 @@ export default async function NewInvoice({ searchParams }: { searchParams: Promi
   const own = d.clientPrices.filter((p) => p.client_id === client);
   const initial = own.map((p) => {
     const s = d.services.find((x) => x.id === p.service_id);
-    return { service_id: p.service_id, description: s?.name ?? "", amount: String(p.price_paise / 100), sac_code: s?.sac_code ?? "" };
+    return { service_id: p.service_id ?? "", description: p.description || s?.name || "", amount: String(p.price_paise / 100), sac_code: p.sac_code ?? s?.sac_code ?? "" };
   });
 
   return (
     <Shell>
-      <PageHeader crumb={<Link href="/invoices">← Invoices</Link>} title="New invoice" sub="GST is added automatically. Drafts aren't numbered or sent until you issue them." />
+      <PageHeader crumb={<Link href="/invoices">← Invoices</Link>} title="New invoice" sub={<>{d.gstRate ? "GST is added automatically. " : ""}If issued now it will be <b>{await peekInvoiceNumber(d.agency)}</b> (<Link href="/settings#numbers">change</Link>). Drafts aren&apos;t numbered or sent until you issue them.</>} />
       <form action={createStandaloneInvoiceAction}>
         <div className="card">
           <div className="grid">
@@ -39,12 +39,14 @@ export default async function NewInvoice({ searchParams }: { searchParams: Promi
           <label>Note on invoice (optional)</label><textarea name="notes" rows={2} placeholder="e.g. For the month of January 2027" />
         </div>
         <div className="card">
+          {d.razorpay ? <>
           <label style={{ marginTop: 0 }}>When issued, collect payment by</label>
           <select name="collect" defaultValue="request">
             <option value="request">Payment request: email with a pay link (UPI / card / netbanking)</option>
             <option value="autocharge">Charge the saved payment method (client notified, charged in 2 days)</option>
             <option value="none">Just email the invoice (bank transfer / UPI QR)</option>
           </select>
+          </> : <p className="muted" style={{ margin: 0 }}>The client is emailed the invoice with your UPI ID and bank details.</p>}
           <div className="form-actions">
             <button name="intent" value="draft" className="secondary">Save as draft</button>
             <button name="intent" value="send">Issue &amp; send now</button>

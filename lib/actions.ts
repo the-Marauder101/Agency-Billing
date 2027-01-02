@@ -7,13 +7,14 @@ import { currentUser } from "./session";
 import { hashPassword } from "./password";
 import { toPaise, balanceOf, plural } from "./money";
 import { clientState } from "./gst";
+import { parseNumber, gstNumberError } from "./numbering";
 import { sendEmail, templates } from "./email";
 import {
   proposalUrl, attachPaymentLink, recordOfflinePayment, ensureVirtualAccount,
   requestPaymentMethod, scheduleAutocharge, createStandaloneInvoice, getClient,
-  saveDraftInvoice, issueDraftInvoice, deleteDraftInvoice, draftThisMonth,
+  emailInvoice, saveDraftInvoice, issueDraftInvoice, deleteDraftInvoice, draftThisMonth,
 } from "./billing";
-import { readStatement, suggestMatches, type Suggestion } from "./reconcile";
+import { readStatement, suggestMatches, referenceOf, type Suggestion, type StatementCredit, type OpenInvoice } from "./reconcile";
 import { todayIST } from "./money";
 
 /** Server actions can be POSTed from any URL, so each one checks the session itself. */
@@ -33,16 +34,35 @@ const opt = (f: FormData, k: string) => str(f, k) || null;
 
 export async function saveSettings(f: FormData) {
   await requireAdmin();
+  const fail = (why: string) => redirect("/settings?error=" + encodeURIComponent(why));
+  const gstin = opt(f, "gstin")?.toUpperCase() ?? null;
+  const days = (k: string) => str(f, k).split(/[\s,]+/).filter(Boolean).map(Number);
+  const before = days("remind_before"), after = days("remind_after");
+  if ([...before, ...after].some((d) => !Number.isInteger(d) || d < 0 || d > 90)) fail("Reminder days must be whole numbers from 0 to 90, separated by commas.");
+  const reminderDays = [...new Set([...before.map((d) => (d ? -d : 0)), ...after])].sort((a, b) => a - b);
+
+  const typed = str(f, "next_number");
+  if (typed !== str(f, "next_number_was")) {
+    const n = parseNumber(typed, todayIST());
+    if ("error" in n) return fail(n.error);
+    const bad = gstin && gstNumberError(typed);
+    if (bad) fail(bad);
+    const r = await db().rpc("set_invoice_numbering", { p_format: n.format, p_pad: n.pad, p_next: n.next });
+    const used = r.error?.message.match(/USED:(\d+)/);
+    if (used) fail(`${typed} can't be next: you have already issued invoices in this format up to number ${used[1]}. Enter a later number, or change the letters in front to start a new series.`);
+    if (r.error) throw new Error(`invoice number: ${r.error.message}`);
+  }
   must(await db().from("agency_settings").update({
-    legal_name: str(f, "legal_name"), gstin: opt(f, "gstin")?.toUpperCase() ?? null, pan: opt(f, "pan"),
+    legal_name: str(f, "legal_name"), gstin, pan: opt(f, "pan"),
     state_code: str(f, "state_code"), address: opt(f, "address"), email: opt(f, "email"), phone: opt(f, "phone"),
-    invoice_prefix: str(f, "invoice_prefix") || "INV", default_sac: str(f, "default_sac") || "998361",
+    default_sac: str(f, "default_sac") || "998361",
     gst_rate: Number(str(f, "gst_rate") || 18), payment_terms_days: Number(str(f, "payment_terms_days") || 7),
     bank_details: opt(f, "bank_details"), lut_number: opt(f, "lut_number"), upi_id: opt(f, "upi_id"), upi_payee_name: opt(f, "upi_payee_name"),
+    razorpay_enabled: f.get("razorpay_enabled") === "on",
+    recurring_mode: ["manual", "draft", "send"].includes(str(f, "recurring_mode")) ? str(f, "recurring_mode") : "draft",
+    billing_day: Math.min(28, Math.max(1, Math.trunc(Number(str(f, "billing_day"))) || 1)), reminder_days: reminderDays,
     updated_at: new Date().toISOString(),
   }).eq("id", 1).select("id"), "save settings");
-  const next = Number(str(f, "next_number"));
-  if (Number.isInteger(next) && next > 0) must(await db().rpc("set_next_invoice_seq", { p_next: next }), "next invoice number");
   revalidatePath("/settings");
   redirect("/settings?saved=1");
 }
@@ -127,6 +147,19 @@ export async function retryPaymentLink(f: FormData) {
   revalidatePath("/invoices");
 }
 
+/** Email an open invoice to the client, or a reminder if it was emailed before. */
+export async function emailInvoiceAction(f: FormData) {
+  await requireAdmin();
+  const inv = must(await db().from("invoices").select("*").eq("id", str(f, "id")).single(), "invoice") as Invoice;
+  if (!["issued", "overdue"].includes(inv.status)) throw new Error("This invoice isn't open.");
+  const remind = !!inv.emailed_at;
+  const client = await getClient(inv.client_id);
+  const problem = await emailInvoice(await getAgency(), client, inv, remind).catch((e) => (e as Error).message);
+  revalidatePath(`/invoices/${inv.id}`);
+  redirect(`/invoices/${inv.id}?` + (problem ? "error=" + encodeURIComponent(`Not sent: ${problem}`)
+    : "msg=" + encodeURIComponent(`${remind ? "Reminder" : "Invoice"} emailed to ${client.email}.`)));
+}
+
 /** Gives a client their own Smart Collect bank account + UPI ID (Razorpay must have enabled it). */
 export async function createVirtualAccountAction(f: FormData) {
   await requireAdmin();
@@ -137,16 +170,34 @@ export async function createVirtualAccountAction(f: FormData) {
 
 // ---------- Bank statement reconciliation ----------
 
-export type ReconcileState = { error?: string; suggestions?: Suggestion[]; unmatched?: number; skipped?: number; done?: string };
+export type ReconcileState = {
+  error?: string; suggestions?: Suggestion[]; others?: StatementCredit[]; invoices?: OpenInvoice[]; skipped?: number; done?: string;
+};
+/** One ticked match. tds: TDS in paise to record with it, or "rest" for whatever the credit leaves unpaid. */
+export type MatchPick = { invoiceId: string; amountPaise: number; tds: number | "rest"; reference: string; date: string; method: string };
 
-async function openInvoicesForMatching() {
-  const res = await db().from("invoices").select("id, number, total_paise, amount_paid_paise, due_date, clients(name, company)")
-    .in("status", ["issued", "overdue"]);
+async function openInvoicesForMatching(): Promise<OpenInvoice[]> {
+  const res = await db().from("invoices").select("id, number, subtotal_paise, total_paise, amount_paid_paise, due_date, clients(name, company)")
+    .in("status", ["issued", "overdue"]).order("due_date");
   if (res.error) throw new Error(res.error.message);
   return (res.data ?? []).map((i) => {
     const c = i.clients as unknown as { name: string; company: string | null } | null;
-    return { id: i.id, number: i.number, balance_paise: balanceOf(i), due_date: i.due_date, client_name: `${c?.company ?? ""} ${c?.name ?? ""}`.trim() };
+    return {
+      id: i.id, number: i.number, balance_paise: balanceOf(i), subtotal_paise: i.subtotal_paise, part_paid: i.amount_paid_paise > 0,
+      due_date: i.due_date, client_name: `${c?.company ?? ""} ${c?.name ?? ""}`.trim(),
+    };
   });
+}
+
+/** Which of these references are already on a recorded payment. */
+async function usedReferences(refs: string[]): Promise<Set<string>> {
+  const used = new Set<string>();
+  for (let i = 0; i < refs.length; i += 50) { // in batches: they travel in the URL
+    const r = await db().from("invoice_payments").select("reference").in("reference", refs.slice(i, i + 50));
+    if (r.error) throw new Error(r.error.message);
+    r.data.forEach((x) => used.add(x.reference));
+  }
+  return used;
 }
 
 /** Step 1: read the uploaded CSV and suggest matches. Nothing is saved. */
@@ -158,32 +209,45 @@ export async function previewStatement(_prev: ReconcileState, f: FormData): Prom
   const { credits, error } = readStatement(await file.text());
   if (error) return { error };
 
-  const known = new Set<string>();
-  const refs = credits.map((c) => c.reference).filter(Boolean);
-  if (refs.length) {
-    const used = await db().from("invoices").select("payment_reference").in("payment_reference", refs);
-    (used.data ?? []).forEach((r) => r.payment_reference && known.add(r.payment_reference));
-  }
-  const fresh = credits.filter((c) => !c.reference || !known.has(c.reference));
-  const suggestions = suggestMatches(fresh, await openInvoicesForMatching());
-  return { suggestions, unmatched: fresh.length - suggestions.length, skipped: credits.length - fresh.length };
+  const used = await usedReferences(credits.map(referenceOf));
+  const fresh = credits.filter((c) => !used.has(referenceOf(c)));
+  const invoices = await openInvoicesForMatching();
+  const suggestions = suggestMatches(fresh, invoices);
+  const matched = new Set(suggestions.map((s) => s.credit.row));
+  return { suggestions, invoices, others: fresh.filter((c) => !matched.has(c.row)), skipped: credits.length - fresh.length };
 }
 
-/** Step 2: mark the ticked matches paid. */
+/** Step 2: record the ticked matches, and the credits applied by hand. */
 export async function confirmMatches(_prev: ReconcileState, f: FormData): Promise<ReconcileState> {
   await requireAdmin();
-  const picks = f.getAll("match").map((v) => JSON.parse(String(v)) as { invoiceId: string; reference: string; date: string; method: string });
+  const picks = f.getAll("match").filter(Boolean).map((v) => JSON.parse(String(v)) as MatchPick);
   const emailReceipt = f.get("email_receipt") === "on";
+  const used = await usedReferences(picks.map((p) => p.reference));
   let n = 0;
   const failed: string[] = [];
   for (const p of picks) {
     const paidAt = /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? new Date(p.date + "T12:00:00+05:30").toISOString() : new Date().toISOString();
-    if (await recordOfflinePayment(p.invoiceId, { method: p.method, reference: p.reference, paidAt }, { emailReceipt })) n++;
-    else failed.push(p.reference || p.invoiceId);
+    try {
+      const inv = must(await db().from("invoices").select("*").eq("id", p.invoiceId).single(), "invoice") as Invoice;
+      const left = balanceOf(inv) - p.amountPaise;
+      if (used.has(p.reference)) throw new Error("that reference is already used");
+      if (!["issued", "overdue"].includes(inv.status)) throw new Error(`${inv.number} isn't open any more`);
+      if (left < 0) throw new Error(`it is more than ${inv.number} still owes`);
+      // TDS goes first so the receipt for the money itself shows the right balance.
+      const tds = p.tds === "rest" ? left : Math.min(p.tds, left);
+      if (tds > 0) await recordOfflinePayment(inv.id, { method: "tds", reference: "", paidAt, amountPaise: tds });
+      if (!await recordOfflinePayment(inv.id, { method: p.method, reference: p.reference, paidAt, amountPaise: p.amountPaise }, { emailReceipt })) {
+        throw new Error("already recorded");
+      }
+      used.add(p.reference);
+      n++;
+    } catch (e) {
+      failed.push(`${p.reference}: ${(e as Error).message}`);
+    }
   }
   revalidatePath("/invoices");
   revalidatePath("/");
-  return { done: `${plural(n, "invoice")} marked paid.` + (failed.length ? ` Skipped ${failed.length}: already paid, or the reference is already used.` : "") };
+  return { done: `${plural(n, "payment")} recorded.` + (failed.length ? ` Not recorded: ${failed.join("; ")}.` : "") };
 }
 
 /** Apply a Smart Collect credit that didn't auto-match to a chosen invoice. */
@@ -284,7 +348,7 @@ export async function draftThisMonthAction() {
   const { created, skipped } = await draftThisMonth();
   revalidatePath("/invoices");
   redirect("/invoices?status=draft&" + (skipped.length ? "error=" + encodeURIComponent(`Skipped: ${skipped.join("; ")}`) + "&" : "")
-    + "msg=" + encodeURIComponent(created ? `${plural(created, "draft invoice")} created for this month. Review and issue them.` : "Nothing new to bill this month."));
+    + "msg=" + encodeURIComponent(created.length ? `${plural(created.length, "draft invoice")} created for this month. Review and issue them.` : "Nothing new to bill this month."));
 }
 
 // ---------- Services & clients ----------
@@ -322,10 +386,11 @@ export async function saveClientService(f: FormData) {
   await requireAdmin();
   const clientId = str(f, "client_id");
   const row = {
-    client_id: clientId, service_id: str(f, "service_id"), price_paise: toPaise(str(f, "price") || "0"),
+    client_id: clientId, service_id: opt(f, "service_id"), description: opt(f, "description"), price_paise: toPaise(str(f, "price") || "0"),
     billing_cycle: cycleOf(f), status: (["active", "paused", "ended"].includes(str(f, "status")) ? str(f, "status") : "active"),
-    start_date: opt(f, "start_date"), notes: opt(f, "notes"),
+    start_date: opt(f, "start_date"), end_date: opt(f, "end_date"), notes: opt(f, "notes"),
   };
+  if (!row.service_id && !row.description) throw new Error("Pick a service, or describe what you're billing for");
   if (Number.isNaN(row.price_paise)) throw new Error("Enter a valid price");
   const id = str(f, "id");
   if (id) must(await db().from("client_services").update(row).eq("id", id).select("id"), "update client service");

@@ -1,6 +1,7 @@
 import { db, getAgency, type ProposalItem } from "@/lib/db";
 import { computeGst } from "@/lib/gst";
 import { inr, fmtDate } from "@/lib/money";
+import { razorpayOn } from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,7 @@ export default async function PublicProposal({ params, searchParams }: {
   const { data: p } = await db().from("proposals").select("*, clients(*), proposal_items(*)").eq("token", token).maybeSingle();
   if (!p || p.status === "declined") return <div className="doc">This proposal isn't available.</div>;
   const agency = await getAgency();
+  const autopay = razorpayOn(agency);
   const items = (p.proposal_items as ProposalItem[]).sort((a, b) => a.position - b.position);
   const gst = (paise: number) => computeGst({ subtotalPaise: paise, agencyGstin: agency.gstin, agencyState: agency.state_code, clientState: p.clients.state_code, ratePct: Number(agency.gst_rate) });
 
@@ -34,7 +36,7 @@ export default async function PublicProposal({ params, searchParams }: {
           {items.map((it) => (
             <tr key={it.id}>
               <td>{it.description}</td>
-              <td>{it.kind === "retainer" ? `Monthly for ${it.months} months (autopay)` : it.due_on_accept ? "On acceptance" : `On ${fmtDate(it.due_date)}`}</td>
+              <td>{it.kind === "retainer" ? `Monthly for ${it.months} months${autopay ? " (autopay)" : ""}` : it.due_on_accept ? "On acceptance" : `On ${fmtDate(it.due_date)}`}</td>
               <td className="r">{inr(it.amount_paise)}{it.kind === "retainer" ? "/mo" : ""}</td>
             </tr>
           ))}
@@ -50,8 +52,10 @@ export default async function PublicProposal({ params, searchParams }: {
 
       {p.status === "accepted" ? (
         <div className="success">
-          Accepted by {p.accepted_name} on {fmtDate(p.accepted_at)}. Thank you! Check your email for
-          {upfront > 0 ? " your first invoice" : ""}{upfront > 0 && monthly > 0 ? " and" : ""}{monthly > 0 ? " a link to set up monthly autopay" : ""}{p.collect_payment_method ? (upfront > 0 || monthly > 0 ? ", and" : "") + " a link to set up automatic payments for future invoices" : ""}.
+          Accepted by {p.accepted_name} on {fmtDate(p.accepted_at)}. Thank you!{" "}
+          {autopay ? <>Check your email for {[upfront > 0 && "your first invoice", monthly > 0 && "a link to set up monthly autopay",
+            p.collect_payment_method && "a link to set up automatic payments for future invoices"].filter(Boolean).join(", and ") || "updates"}.</>
+            : upfront > 0 ? "We'll email your first invoice, with our bank and UPI details." : "We'll email each invoice as it falls due, with our bank and UPI details."}
         </div>
       ) : (
         <form action={`/api/proposals/${token}/accept`} method="post" className="card noprint" style={{ marginTop: 24 }}>

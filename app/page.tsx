@@ -2,6 +2,7 @@ import Link from "next/link";
 import Shell, { PageHeader, Pill } from "@/components/Shell";
 import { db, getAgency } from "@/lib/db";
 import { inr, fmtDate, todayIST, balanceOf, plural } from "@/lib/money";
+import { emailConfigured } from "@/lib/email";
 import { draftThisMonthAction } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +26,7 @@ export default async function Dashboard() {
   const collected = (paidMonth.data ?? []).reduce((s, p) => s + p.amount_paise, 0);
   const overdue = openRows.filter((r) => r.status === "overdue");
   const mrr = (cs.data ?? []).reduce((s, r) => s + (r.billing_cycle === "monthly" ? r.price_paise : r.billing_cycle === "quarterly" ? r.price_paise / 3 : 0), 0);
-  const setupNeeded = !agency.gstin || agency.legal_name === "Your Agency Pvt Ltd";
+  const setupNeeded = agency.legal_name === "Your Agency Pvt Ltd" || (!agency.upi_id && !agency.bank_details);
   const name = (r: { clients: { name: string; company: string | null } | null }) => r.clients?.company || r.clients?.name;
 
   return (
@@ -35,7 +36,8 @@ export default async function Dashboard() {
           <form action={draftThisMonthAction}><button className="secondary">Draft this month&apos;s bills</button></form>
           <Link className="btn" href="/invoices/new">New invoice</Link>
         </>} />
-      {setupNeeded && <p className="notice">Finish setup: add your legal name, GSTIN, state and UPI ID in <Link href="/settings">Settings</Link>. GST is only added to invoices once your GSTIN is set.</p>}
+      {setupNeeded && <p className="notice">Finish setup: add your legal name, bank details and UPI ID in <Link href="/settings">Settings</Link>, so clients know how to pay. GST is added to invoices only if you enter a GSTIN.</p>}
+      {!emailConfigured() && <p className="notice">Email isn&apos;t set up yet, so invoices and reminders aren&apos;t being sent to clients.</p>}
 
       <div className="stats">
         <div className="stat"><small>Outstanding</small><b className="num">{inr(owed(openRows))}</b><div className="hint">{plural(openRows.length, "unpaid invoice")}</div></div>
