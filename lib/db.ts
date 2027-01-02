@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { DB_SCHEMA } from "./schema";
 
 let client: SupabaseClient | null = null;
 
@@ -9,7 +10,8 @@ export function db(): SupabaseClient {
     const url = process.env.SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!url || !key) throw new Error("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set");
-    client = createClient(url, key, { auth: { persistSession: false } });
+    // The schema is only known at runtime, so the client is typed as the default one.
+    client = createClient(url, key, { auth: { persistSession: false }, db: { schema: DB_SCHEMA } }) as unknown as SupabaseClient;
   }
   return client;
 }

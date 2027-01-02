@@ -1,3 +1,5 @@
+import { DB_SCHEMA } from "./schema";
+
 /** Session cookies. Works in both Edge middleware and Node routes (Web Crypto, plain fetch). */
 export const SESSION_COOKIE = "ab_session";
 export const SESSION_DAYS = 30;
@@ -46,7 +48,7 @@ export async function readSession(cookie: string | undefined): Promise<SessionUs
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
   const query = new URLSearchParams({ select: "name", id: `eq.${id}`, session_version: `eq.${version}`, active: "is.true" });
   const res = await fetch(`${process.env.SUPABASE_URL}/rest/v1/app_users?${query}`, {
-    headers: { apikey: key, Authorization: `Bearer ${key}` }, cache: "no-store",
+    headers: { apikey: key, Authorization: `Bearer ${key}`, "Accept-Profile": DB_SCHEMA }, cache: "no-store",
   });
   if (!res.ok) {
     console.error("session lookup failed", res.status);
