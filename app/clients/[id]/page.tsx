@@ -1,9 +1,10 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
-import { db, type Client, type Invoice, type Mandate, type Service, type ClientService } from "@/lib/db";
+import { db, getAgency, type Client, type Invoice, type Mandate, type Service, type ClientService } from "@/lib/db";
 import { STATES } from "@/lib/gst";
 import { inr, fmtDate, balanceOf, plural } from "@/lib/money";
-import { mandateLabel, mandateUrl } from "@/lib/billing";
+import { razorpayOn } from "@/lib/razorpay";
+import { mandateLabel, mandateUrl, serviceName } from "@/lib/billing";
 import { requestPaymentMethodAction, updateClientAction, saveClientService } from "@/lib/actions";
 
 export const dynamic = "force-dynamic";
@@ -17,10 +18,12 @@ function ServiceRowForm({ clientId, services, cs }: { clientId: string; services
       <input type="hidden" name="client_id" value={clientId} />
       {cs && <input type="hidden" name="id" value={cs.id} />}
       <div className="grid">
-        <div><label>Service</label><select name="service_id" defaultValue={cs?.service_id}>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+        <div><label>Service</label><select name="service_id" defaultValue={cs ? cs.service_id ?? "" : services[0]?.id ?? ""}><option value="">Custom</option>{services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+        <div><label>Text on invoice</label><input name="description" defaultValue={cs?.description ?? ""} placeholder="service name" /></div>
         <div><label>Price (₹, pre-GST)</label><input name="price" inputMode="decimal" defaultValue={cs ? cs.price_paise / 100 : services[0] ? services[0].default_price_paise / 100 : ""} /></div>
         <div><label>Billing</label><select name="billing_cycle" defaultValue={cs?.billing_cycle ?? "monthly"}>{CYCLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
         <div><label>Starts (first bill)</label><input type="date" name="start_date" defaultValue={cs?.start_date ?? ""} /></div>
+        <div><label>Ends (last bill, optional)</label><input type="date" name="end_date" defaultValue={cs?.end_date ?? ""} /></div>
         <div><label>Status</label><select name="status" defaultValue={cs?.status ?? "active"}><option value="active">Active</option><option value="paused">Paused (e.g. free months)</option><option value="ended">Ended</option></select></div>
       </div>
       <label>Notes</label><input name="notes" defaultValue={cs?.notes ?? ""} />
@@ -43,6 +46,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
   ]);
   if (!c) return <Shell><PageHeader title="Client not found" /></Shell>;
   const client = c as Client;
+  const razorpay = razorpayOn(await getAgency());
   const invoices = (invs ?? []) as Invoice[];
   const ms = (mandates ?? []) as Mandate[];
   const active = ms.find((m) => m.status === "active") ?? null;
@@ -52,7 +56,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
   const overdue = open.filter((i) => i.status === "overdue").reduce((s, i) => s + balanceOf(i), 0);
   const paidTotal = invoices.reduce((s, i) => s + i.amount_paid_paise, 0);
   const drafts = invoices.filter((i) => i.status === "draft").length;
-  const plans = (cs ?? []) as (ClientService & { services: { name: string } })[];
+  const plans = (cs ?? []) as (ClientService & { services: { name: string } | null })[];
 
   return (
     <Shell>
@@ -79,7 +83,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
               <tbody>
                 {plans.map((p) => (
                   <tr key={p.id}>
-                    <td><b>{p.services.name}</b><div className="muted">{p.start_date ? `from ${fmtDate(p.start_date)}` : ""}{p.notes ? `${p.start_date ? " · " : ""}${p.notes}` : ""}</div></td>
+                    <td><b>{serviceName(p)}</b><div className="muted">{p.start_date ? `from ${fmtDate(p.start_date)}` : ""}{p.end_date ? ` until ${fmtDate(p.end_date)}` : ""}{p.notes ? `${p.start_date ? " · " : ""}${p.notes}` : ""}</div></td>
                     <td className="r num">{inr(p.price_paise)} <span className="muted">{per(p.billing_cycle)}</span></td>
                     <td><Pill s={p.status} /></td>
                     <td className="r"><Link className="btn ghost sm" href={`/clients/${id}?edit=${p.id}#svc`}>Edit</Link></td>
@@ -116,7 +120,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
         </div>
 
         <div>
-          <div className="card">
+          {razorpay && <div className="card">
             <h3>Payment method on file</h3>
             {active ? (
               <p><Pill s="active" /> {mandateLabel(active)}<br /><span className="muted">Up to {inr(active.max_amount_paise)} per charge · since {fmtDate(active.activated_at)}</span></p>
@@ -135,7 +139,7 @@ export default async function ClientDetail({ params, searchParams }: { params: P
                 </form>
               ) : <p className="help">Add an email first to send the request.</p>
             )}
-          </div>
+          </div>}
 
           <div className="card">
             <h3>Details</h3>

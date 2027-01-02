@@ -44,3 +44,27 @@ export function lineQty(l: { amount_paise: number; quantity?: number }): string 
 
 /** "1 invoice", "3 invoices". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "1,50,000.00": always two decimals, no symbol. */
+export const rupees = (paise: number) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
+
+/** "04 December 2026" */
+export function longDate(iso: string | null): string {
+  if (!iso) return "—";
+  return new Date(iso.length === 10 ? iso + "T00:00:00Z" : iso).toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
+}
+
+const ONES = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ");
+const TENS = "- - Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split(" ");
+function words(n: number): string {
+  if (n < 20) return ONES[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " " + ONES[n % 10] : "");
+  for (const [size, name] of [[10_000_000, "Crore"], [100_000, "Lakh"], [1000, "Thousand"], [100, "Hundred"]] as const)
+    if (n >= size) return `${words(Math.floor(n / size))} ${name}` + (n % size ? " " + words(n % size) : "");
+  return "";
+}
+/** 17700000 paise -> "Indian Rupees One Lakh Seventy Seven Thousand Only" */
+export function amountInWords(paise: number): string {
+  const p = paise % 100;
+  return `Indian Rupees ${words(Math.floor(paise / 100))}${p ? ` and ${words(p)} Paise` : ""} Only`;
+}

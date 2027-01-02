@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Shell, { PageHeader, Pill, Flash } from "@/components/Shell";
-import { db } from "@/lib/db";
+import { db, getAgency } from "@/lib/db";
+import { peekInvoiceNumber } from "@/lib/invoice-ui";
 import { inr, fmtDate, balanceOf, plural } from "@/lib/money";
 import { draftThisMonthAction } from "@/lib/actions";
 
@@ -19,7 +20,7 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
 
   return (
     <Shell>
-      <PageHeader title="Invoices"
+      <PageHeader title="Invoices" sub={<>Next number: <b>{await peekInvoiceNumber(await getAgency())}</b> · <Link href="/settings#numbers">Change</Link></>}
         actions={<>
           <form action={draftThisMonthAction}><button className="secondary" title="Creates draft invoices for every active client service due this month">Draft this month&apos;s bills</button></form>
           <Link className="btn secondary" href="/reconcile">Match bank statement</Link>
@@ -43,7 +44,7 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
                 <td><Pill s={i.status} />
                   {i.status === "paid" && i.payment_method && <div className="muted">{i.payment_method.replace(/_/g, " ").toUpperCase()}{i.payment_reference ? ` · ${i.payment_reference}` : ""}</div>}
                   {i.status !== "paid" && i.autocharge_status && <div className="muted">auto-charge {i.autocharge_status}</div>}
-                  {i.status !== "paid" && i.reminders_sent > 0 && <div className="muted">{plural(i.reminders_sent, "reminder")}</div>}
+                  {i.status !== "paid" && i.last_reminder_at && <div className="muted">reminded {fmtDate(i.last_reminder_at)}</div>}
                 </td>
               </tr>
             ))}

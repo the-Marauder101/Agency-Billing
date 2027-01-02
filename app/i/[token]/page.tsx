@@ -1,8 +1,11 @@
 import { db, getAgency } from "@/lib/db";
 import { STATES, EXPORT_STATE } from "@/lib/gst";
 import { inr, fmtDate, balanceOf, lineQty } from "@/lib/money";
+import BrandedInvoice from "@/components/BrandedInvoice";
+import { paymentSchedule } from "@/lib/schedule";
 import PrintButton from "@/components/PrintButton";
-import { upiUri, qrSvg } from "@/lib/upi";
+import { upiUri, qrSvg, payTo } from "@/lib/upi";
+import { razorpayOn } from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -19,16 +22,29 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
   const tds = inv.invoice_payments.filter((p: { method: string }) => p.method === "tds").reduce((s: number, p: { amount_paise: number }) => s + p.amount_paise, 0);
   const open = !paid && inv.status !== "cancelled";
 
-  // Where to send money outside the Razorpay link. The client's own Smart Collect account
-  // auto-matches; otherwise fall back to the agency's UPI ID / bank details.
-  const payVpa: string | null = c.va_vpa || a.upi_id;
-  const upi = open && !isExport && payVpa ? upiUri({ vpa: payVpa, payee: a.upi_payee_name || a.legal_name, amountPaise: balance, note: inv.number }) : null;
+  const razorpay = razorpayOn(a);
+  const { vpa: payVpa, bank, dedicated } = payTo(a, c, inv.place_of_supply);
+  const upi = open && payVpa ? upiUri({ vpa: payVpa, payee: a.upi_payee_name || a.legal_name, amountPaise: balance, note: inv.number }) : null;
   const qr = upi ? await qrSvg(upi) : null;
+
+  if (a.invoice_style === "branded") {
+    const lines = [...inv.invoice_lines].sort((x, y) => x.position - y.position);
+    return (
+      <div className="public">
+        <div className="row noprint" style={{ justifyContent: "flex-end", maxWidth: 820, margin: "0 auto 16px" }}>
+          {open && razorpay && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(balance)}</a>}
+          {upi && <a className="btn secondary" href={upi}>Pay by UPI app</a>}
+          <PrintButton />
+        </div>
+        <BrandedInvoice inv={inv} client={c} lines={lines} agency={a} schedule={await paymentSchedule(inv, a)} qr={qr} tds={tds} />
+      </div>
+    );
+  }
 
   return (
     <div className="public"><div className="doc">
       <div className="row noprint" style={{ justifyContent: "flex-end", marginBottom: 16 }}>
-        {!paid && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(balance)}</a>}
+        {open && razorpay && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(balance)}</a>}
         <PrintButton />
       </div>
 
@@ -76,11 +92,11 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
       {isExport && a.gstin && a.lut_number && <p style={{ fontSize: 14, marginTop: 16 }}>Supply meant for export under Letter of Undertaking without payment of integrated tax. LUT: {a.lut_number}</p>}
 
       {inv.notes && <p style={{ whiteSpace: "pre-wrap", fontSize: 14, marginTop: 16 }}>{inv.notes}</p>}
-      {!paid && inv.autocharge_status === "scheduled" && (
+      {open && razorpay && inv.autocharge_status === "scheduled" && (
         <p className="muted" style={{ fontSize: 14 }}>This invoice will be collected automatically from your saved payment method on or after {fmtDate(inv.autocharge_on)}.</p>
       )}
 
-      {open && (qr || c.va_account_number || a.bank_details) && (
+      {open && (qr || bank) && (
         <div className="row" style={{ marginTop: 24, fontSize: 14, alignItems: "flex-start", gap: 24 }}>
           {qr && (
             <div style={{ textAlign: "center" }}>
@@ -90,7 +106,7 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
               {upi && <a className="btn secondary noprint" style={{ marginTop: 6, fontSize: 13 }} href={upi}>Pay by UPI app</a>}
             </div>
           )}
-          {c.va_account_number ? (
+          {dedicated ? (
             <div>
               <div className="muted">Or pay by bank transfer (NEFT / RTGS / IMPS) to your dedicated account</div>
               <div>Account name: {a.legal_name}</div>
@@ -98,10 +114,10 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
               <div>IFSC: <b>{c.va_ifsc}</b>{c.va_bank_name ? ` (${c.va_bank_name})` : ""}</div>
               <div className="muted" style={{ fontSize: 12 }}>Payments to this account are matched to your invoices automatically.</div>
             </div>
-          ) : a.bank_details && (
+          ) : bank && (
             <div>
               <div className="muted">Or pay by bank transfer (mention {inv.number})</div>
-              <div style={{ whiteSpace: "pre-wrap" }}>{a.bank_details}</div>
+              <div style={{ whiteSpace: "pre-wrap" }}>{bank}</div>
             </div>
           )}
         </div>

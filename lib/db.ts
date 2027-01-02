@@ -1,5 +1,6 @@
 import "server-only";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { DB_SCHEMA } from "./schema";
 
 let client: SupabaseClient | null = null;
 
@@ -9,7 +10,8 @@ export function db(): SupabaseClient {
     const url = process.env.SUPABASE_URL;
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!url || !key) throw new Error("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set");
-    client = createClient(url, key, { auth: { persistSession: false } });
+    // The schema is only known at runtime, so the client is typed as the default one.
+    client = createClient(url, key, { auth: { persistSession: false }, db: { schema: DB_SCHEMA } }) as unknown as SupabaseClient;
   }
   return client;
 }
@@ -23,9 +25,12 @@ export function must<T>(res: { data: T | null; error: { message: string } | null
 
 export type Agency = {
   legal_name: string; gstin: string | null; pan: string | null; state_code: string;
-  address: string | null; email: string | null; phone: string | null; invoice_prefix: string;
+  address: string | null; email: string | null; phone: string | null;
   default_sac: string; gst_rate: number; payment_terms_days: number; bank_details: string | null;
   upi_id: string | null; upi_payee_name: string | null; lut_number: string | null;
+  razorpay_enabled: boolean; recurring_mode: "manual" | "draft" | "send"; billing_day: number; reminder_days: number[];
+  invoice_number_format: string; invoice_number_pad: number;
+  invoice_style: "plain" | "branded"; brand_color: string; logo: string | null; signatory: string | null;
 };
 export type Client = {
   id: string; name: string; company: string | null; email: string | null; phone: string | null;
@@ -50,7 +55,7 @@ export type Invoice = {
   payment_reference: string | null; paid_at: string | null; reminders_sent: number;
   last_reminder_at: string | null; created_at: string;
   autocharge_on: string | null; autocharge_status: "scheduled" | "processing" | "failed" | null;
-  razorpay_order_id: string | null; notes: string | null;
+  razorpay_order_id: string | null; notes: string | null; emailed_at: string | null;
 };
 export type Mandate = {
   id: string; client_id: string; token: string; method: "emandate" | "card" | null;
@@ -70,7 +75,7 @@ export type Service = {
   billing_cycle: BillingCycle; sac_code: string | null; active: boolean;
 };
 export type ClientService = {
-  id: string; client_id: string; service_id: string; price_paise: number; billing_cycle: BillingCycle;
+  id: string; client_id: string; service_id: string | null; description: string | null; sac_code: string | null; end_date: string | null; proposal_item_id: string | null; price_paise: number; billing_cycle: BillingCycle;
   status: "active" | "paused" | "ended"; start_date: string | null; last_billed_period: string | null; notes: string | null;
 };
 export type InvoiceLine = { id?: string; description: string; sac_code: string | null; amount_paise: number; quantity?: number; service_id?: string | null; position?: number };

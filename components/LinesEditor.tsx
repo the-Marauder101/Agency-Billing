@@ -39,7 +39,7 @@ export default function LinesEditor({ initial, services, gstRate }: { initial?: 
                     {services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>
                 </td>
-                <td><input value={l.description} onChange={(e) => set(i, { description: e.target.value })} placeholder="What you're billing for" /></td>
+                <td><textarea rows={l.description.includes("\n") ? 2 : 1} style={{ minHeight: 0 }} value={l.description} onChange={(e) => set(i, { description: e.target.value })} placeholder="What you're billing for" title="A second line prints smaller, under the first" /></td>
                 <td><input className="num" style={{ textAlign: "right" }} inputMode="decimal" aria-label="Quantity" value={l.quantity ?? "1"} onChange={(e) => set(i, { quantity: e.target.value })} /></td>
                 <td><input className="num" style={{ textAlign: "right" }} inputMode="decimal" value={l.amount} onChange={(e) => set(i, { amount: e.target.value })} placeholder="0" /></td>
                 <td><input value={l.sac_code} onChange={(e) => set(i, { sac_code: e.target.value })} placeholder="default" /></td>
