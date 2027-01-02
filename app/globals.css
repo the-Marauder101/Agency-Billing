@@ -193,6 +193,12 @@ details.pop > .pop-body { position: absolute; right: 0; z-index: 20; margin-top:
 .app .grid-2 { align-items: start; }
 .login-details { margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 3px; background: var(--line-2); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* ---------- Reports: first column stays put while the months scroll ---------- */
+.report td, .report th { white-space: nowrap; }
+.report th:first-child, .report td:first-child { position: sticky; left: 0; background: var(--card); padding-left: 20px; }
+.report tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
+.report tr.head td { color: var(--muted); font-size: 12.5px; padding-bottom: 2px; border-bottom: 0; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 900px) {
   .app { grid-template-columns: 1fr; background: var(--bg); }

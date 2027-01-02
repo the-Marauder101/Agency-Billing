@@ -21,6 +21,9 @@ Proposal → client accepts online → billing runs on its own.
 | Services & prices | **Services** lists what you sell; each client has its own price per service on their page |
 | Monthly billing | **Draft this month's bills** creates a draft per active client service; edit, then **Issue & send** |
 | Proposal not accepted | Reminders 3, 7 and 14 days after sending; you're alerted after the last |
+| Expenses | **Expenses**: add what you spend; rent, software and other repeating costs are added by themselves on their date (main admin only) |
+| Payroll | **Payroll**: one click prepares the month from each person's salary; adjust bonus, deductions and employer PF/ESI, then mark it paid (main admin only) |
+| Reports | **Reports**: profit and loss by month, profit by client, GST and TDS, who owes what; each downloads as CSV (main admin only) |
 | Team logins | **Team** (main admin only): give each person an ID and password, reset it, or remove their access, which signs them out at once |
 | Smart Collect (optional) | Each client gets their own bank account no. + UPI ID from Razorpay; money paid there marks the matching invoice paid automatically |
 
