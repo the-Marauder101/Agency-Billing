@@ -30,6 +30,7 @@ export type Agency = {
   upi_id: string | null; upi_payee_name: string | null; lut_number: string | null;
   razorpay_enabled: boolean; recurring_mode: "manual" | "draft" | "send"; billing_day: number; reminder_days: number[];
   invoice_number_format: string; invoice_number_pad: number;
+  invoice_style: "plain" | "branded"; brand_color: string; logo: string | null; signatory: string | null;
 };
 export type Client = {
   id: string; name: string; company: string | null; email: string | null; phone: string | null;

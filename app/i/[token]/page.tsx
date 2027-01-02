@@ -1,6 +1,8 @@
 import { db, getAgency } from "@/lib/db";
 import { STATES, EXPORT_STATE } from "@/lib/gst";
 import { inr, fmtDate, balanceOf, lineQty } from "@/lib/money";
+import BrandedInvoice from "@/components/BrandedInvoice";
+import { paymentSchedule } from "@/lib/schedule";
 import PrintButton from "@/components/PrintButton";
 import { upiUri, qrSvg, payTo } from "@/lib/upi";
 import { razorpayOn } from "@/lib/razorpay";
@@ -24,6 +26,20 @@ export default async function PublicInvoice({ params }: { params: Promise<{ toke
   const { vpa: payVpa, bank, dedicated } = payTo(a, c, inv.place_of_supply);
   const upi = open && payVpa ? upiUri({ vpa: payVpa, payee: a.upi_payee_name || a.legal_name, amountPaise: balance, note: inv.number }) : null;
   const qr = upi ? await qrSvg(upi) : null;
+
+  if (a.invoice_style === "branded") {
+    const lines = [...inv.invoice_lines].sort((x, y) => x.position - y.position);
+    return (
+      <div className="public">
+        <div className="row noprint" style={{ justifyContent: "flex-end", maxWidth: 820, margin: "0 auto 16px" }}>
+          {open && razorpay && inv.payment_link_url && <a className="btn" href={inv.payment_link_url}>Pay {inr(balance)}</a>}
+          {upi && <a className="btn secondary" href={upi}>Pay by UPI app</a>}
+          <PrintButton />
+        </div>
+        <BrandedInvoice inv={inv} client={c} lines={lines} agency={a} schedule={await paymentSchedule(inv, a)} qr={qr} tds={tds} />
+      </div>
+    );
+  }
 
   return (
     <div className="public"><div className="doc">

@@ -15,7 +15,8 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Look: VBOG branding (`components/Brand.tsx`, `.app, .auth` overrides in `globals.css`) is for the admin side only. Client-facing pages carry the agency's own name and the neutral style.
 
 ## Invariants
-- One codebase, one deployment per business (own Vercel project, Supabase database and env vars; see README "Adding another business"). Never hard-code or branch on a business: differences go in `agency_settings` or an env var. Migrations must be run on every business's database.
+- One codebase, one deployment per business (own Vercel project, Supabase database and env vars; see README "Adding another business"). Never hard-code or branch on a business: differences go in `agency_settings` or an env var. Migrations must be run on every business's database. Businesses can share a Supabase project, each in its own schema (`SUPABASE_SCHEMA`, `scripts/business-sql.sh`), so SQL must never name `public.` and raw REST calls must send `Accept-Profile`.
+- Invoices have two layouts (`agency_settings.invoice_style`): plain in `app/i/[token]/page.tsx`, branded in `components/BrandedInvoice.tsx`. Anything added to one usually belongs in both.
 - Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY), assigned when an invoice is issued. Never delete an issued invoice; drafts (`status='draft'`, no number) are editable and deletable.
 - The number format is `agency_settings.invoice_number_format` (`{SEQ}`, `{FY}`, `{FY4}`), set only by `set_invoice_numbering()`. `lib/numbering.ts` mirrors it for the UI; change both together.
 - Razorpay is a switch: check `razorpayOn(agency)`, never the env key. When off, nothing may need Razorpay; emails and invoices use `payTo()` (UPI ID + bank details).

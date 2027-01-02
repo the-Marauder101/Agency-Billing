@@ -41,6 +41,14 @@ export async function saveSettings(f: FormData) {
   if ([...before, ...after].some((d) => !Number.isInteger(d) || d < 0 || d > 90)) fail("Reminder days must be whole numbers from 0 to 90, separated by commas.");
   const reminderDays = [...new Set([...before.map((d) => (d ? -d : 0)), ...after])].sort((a, b) => a - b);
 
+  const color = str(f, "brand_color");
+  const file = f.get("logo");
+  let logo: { logo?: string | null } = f.get("remove_logo") === "on" ? { logo: null } : {};
+  if (file instanceof File && file.size) {
+    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 200_000) fail("The logo must be a PNG or JPEG under 200 KB.");
+    logo = { logo: `data:${file.type};base64,${Buffer.from(await file.arrayBuffer()).toString("base64")}` };
+  }
+
   const typed = str(f, "next_number");
   if (typed !== str(f, "next_number_was")) {
     const n = parseNumber(typed, todayIST());
@@ -59,6 +67,8 @@ export async function saveSettings(f: FormData) {
     gst_rate: Number(str(f, "gst_rate") || 18), payment_terms_days: Number(str(f, "payment_terms_days") || 7),
     bank_details: opt(f, "bank_details"), lut_number: opt(f, "lut_number"), upi_id: opt(f, "upi_id"), upi_payee_name: opt(f, "upi_payee_name"),
     razorpay_enabled: f.get("razorpay_enabled") === "on",
+    invoice_style: f.get("invoice_style") === "branded" ? "branded" : "plain", signatory: opt(f, "signatory"),
+    ...(/^#[0-9a-f]{6}$/i.test(color) ? { brand_color: color } : {}), ...logo,
     recurring_mode: ["manual", "draft", "send"].includes(str(f, "recurring_mode")) ? str(f, "recurring_mode") : "draft",
     billing_day: Math.min(28, Math.max(1, Math.trunc(Number(str(f, "billing_day"))) || 1)), reminder_days: reminderDays,
     updated_at: new Date().toISOString(),

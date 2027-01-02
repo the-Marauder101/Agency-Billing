@@ -429,3 +429,12 @@ do $$ begin
   revoke execute on function set_invoice_numbering(text, int, int) from anon, authenticated;
   grant execute on function set_invoice_numbering(text, int, int) to service_role;
 exception when undefined_object then null; end $$;
+
+-- ---------- Branded invoice layout ----------
+alter table agency_settings add column if not exists invoice_style text not null default 'plain';
+alter table agency_settings add column if not exists brand_color text not null default '#4f46e5';
+alter table agency_settings add column if not exists logo text;        -- small PNG/JPEG as a data: URL
+alter table agency_settings add column if not exists signatory text;
+do $$ begin
+  alter table agency_settings add constraint agency_invoice_style_check check (invoice_style in ('plain','branded'));
+exception when duplicate_object then null; end $$;

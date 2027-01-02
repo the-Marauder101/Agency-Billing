@@ -46,6 +46,24 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           <label>Address</label><textarea name="address" defaultValue={a.address ?? ""} />
         </div>
 
+        <div className="card" id="design">
+          <h3>Invoice design</h3>
+          <div className="grid">
+            <div><label>Layout</label>
+              <select name="invoice_style" defaultValue={a.invoice_style}>
+                <option value="plain">Plain</option>
+                <option value="branded">Branded</option>
+              </select>
+              <p className="help">Branded adds your logo, colour and the amount in words. It also prints the instalment schedule when an accepted proposal has several milestones.</p>
+            </div>
+            <div><label>Colour</label><input name="brand_color" type="color" style={{ height: 42, padding: 4 }} defaultValue={a.brand_color} /></div>
+            <div><label>Authorised signatory</label><input name="signatory" defaultValue={a.signatory ?? ""} /></div>
+            <div><label>Logo</label><input name="logo" type="file" accept="image/png,image/jpeg" /><p className="help">PNG or JPEG, under 200 KB.{a.logo && " Leave empty to keep the current one."}</p>
+              {a.logo && <label className="check"><input type="checkbox" name="remove_logo" /> Remove the current logo</label>}
+            </div>
+          </div>
+        </div>
+
         <div className="card" id="payments">
           <h3>Getting paid</h3>
           <p className="muted">Shown on every unpaid invoice and written into every invoice and reminder email.</p>
