@@ -229,9 +229,6 @@ create table if not exists services (
   created_at timestamptz default now()
 );
 alter table services enable row level security;
-insert into services (name, description, default_price_paise, billing_cycle)
-values ('Social Media Management - SARA Framework', 'Social media management using the SARA Framework', 3000000, 'monthly')
-on conflict (name) do nothing;
 
 create table if not exists client_services (
   id uuid primary key default gen_random_uuid(),

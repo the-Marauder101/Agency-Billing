@@ -77,6 +77,18 @@ When it all works: swap to live Razorpay keys + a new live webhook secret, and r
 
 ---
 
+## Adding another business
+Every business runs this same code (`main`) with its own Vercel project, URL and database, so invoice numbers, GST, bank details, clients and logins never mix. Don't fork or copy the code: what differs between businesses belongs in Settings or an environment variable.
+
+1. **Database:** create a new Supabase project and run `supabase/schema.sql` once. It already includes every migration.
+2. **Site:** in Vercel, add a new project from this same repository, named for the business (that gives the URL).
+3. **Environment variables:** fill in everything in `.env.example` with values for this business only. Set `BUSINESS_NAME`, and generate a new `ADMIN_PASSWORD`, `SESSION_SECRET` and `CRON_SECRET`. Never reuse another business's Supabase keys: both sites would then write to one database.
+4. **Settings:** legal name, GSTIN, state, invoice prefix, next invoice number, bank details and UPI ID. Then add **Services** and each client's own price.
+
+When the code changes, run the new file in `supabase/migrations/` on **every** business's database first, then redeploy every project.
+
+---
+
 ## Things to confirm with your CA
 - **SAC code**: default is `998361` (advertising services) – change per service in Settings or per line item.
 - **GST rate**: 18% default. Same state → CGST+SGST, other state → IGST. Leave GSTIN blank if unregistered.

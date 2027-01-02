@@ -15,6 +15,7 @@ Single-agency billing app for an Indian marketing agency (Ignition-style). See R
 - Look: VBOG branding (`components/Brand.tsx`, `.app, .auth` overrides in `globals.css`) is for the admin side only. Client-facing pages carry the agency's own name and the neutral style.
 
 ## Invariants
+- One codebase, one deployment per business (own Vercel project, Supabase database and env vars; see README "Adding another business"). Never hard-code or branch on a business: differences go in `agency_settings` or an env var. Migrations must be run on every business's database.
 - Invoice numbers come only from the `next_invoice_number()` Postgres function (gap-free per FY), assigned when an invoice is issued. Never delete an issued invoice; drafts (`status='draft'`, no number) are editable and deletable.
 - Clients may have no email (imported); `sendEmail` skips a null address, so nothing is sent to them.
 - `client_services` holds each client's price per service; "Draft this month's bills" (`draftThisMonth`) creates drafts once per period via `last_billed_period`.
